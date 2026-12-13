@@ -425,6 +425,10 @@ impl AppState {
             .and_then(|_| crate::protocol::parse_host_line(&line))
         {
             self.device.active_host = Some(host);
+            events.push(Event::toast(
+                Level::Info,
+                format!("The pad is now on Host {host}"),
+            ));
         } else if let Some(name) = line
             .trim_start()
             .get(..8)
@@ -1396,8 +1400,12 @@ mod tests {
         assert_eq!(state.device.protocol_version, Some(2));
         assert_eq!(state.device.app_attached, Some(false));
 
-        state.on_line(TransportLink::Wired, "HOST:OK:1".into());
+        let events = state.on_line(TransportLink::Wired, "HOST:OK:1".into());
         assert_eq!(state.device.active_host, Some(1));
+        assert!(
+            events.iter().any(|e| matches!(e, Event::Toast { message, .. } if message == "The pad is now on Host 1")),
+            "the pad's reply is shown: {events:?}"
+        );
         state.on_line(TransportLink::Wired, "NAME:OK:Studio".into());
         assert_eq!(state.device.name.as_deref(), Some("Studio"));
     }
