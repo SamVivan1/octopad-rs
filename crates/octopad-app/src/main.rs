@@ -5,6 +5,7 @@
 //! everything the user can do is an [`octopad_core::Command`].
 
 mod app;
+mod forms;
 mod pages;
 mod theme;
 

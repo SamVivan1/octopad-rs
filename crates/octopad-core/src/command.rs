@@ -128,6 +128,8 @@ pub enum Command {
 
     // ---- applications ----------------------------------------------------
     RescanApps,
+    /// Re-read the sound devices for the `audio_output` chooser.
+    RefreshAudioOutputs,
 
     // ---- updates ---------------------------------------------------------
     CheckUpdates,
@@ -173,6 +175,7 @@ impl Command {
             Self::ReloadEntities { .. } => "reloadEntities",
             Self::CallHaService { .. } => "callHaService",
             Self::RescanApps => "rescanApps",
+            Self::RefreshAudioOutputs => "refreshAudioOutputs",
             Self::CheckUpdates => "checkUpdates",
             Self::InstallAppUpdate => "installAppUpdate",
             Self::InstallFirmware => "installFirmware",

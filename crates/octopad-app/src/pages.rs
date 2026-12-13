@@ -132,7 +132,7 @@ impl OctoPadApp {
                     .child(self.mode_switch(cx))
                     .child(self.key_grid(cx)),
             )
-            .child(self.inspector(cx))
+            .child(self.inspector(window, cx))
     }
 
     fn mode_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -287,7 +287,7 @@ impl OctoPadApp {
             ))
     }
 
-    fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn inspector(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
         let button = &self.snapshot.active_button;
         v_flex()
@@ -325,7 +325,7 @@ impl OctoPadApp {
                     .child(Input::new(&self.label_input)),
             )
             .child(self.trigger_tabs(cx))
-            .child(self.trigger_section(self.trigger_tab, cx))
+            .child(self.trigger_section(self.trigger_tab, window, cx))
     }
 
     /// Single / Double / Hold, each with how many real actions it holds.
@@ -365,7 +365,12 @@ impl OctoPadApp {
             }))
     }
 
-    fn trigger_section(&self, trigger: Trigger, cx: &mut Context<Self>) -> impl IntoElement {
+    fn trigger_section(
+        &self,
+        trigger: Trigger,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = self.palette(cx);
         let actions = self.snapshot.active_button.actions(trigger);
         let colour = action_colour(&p, trigger);
@@ -407,7 +412,7 @@ impl OctoPadApp {
                     ),
             )
             .children(actions.iter().enumerate().map(|(index, action)| {
-                self.action_row(trigger, index, action, actions.len(), cx)
+                self.action_row(trigger, index, action, actions.len(), window, cx)
                     .into_any_element()
             }))
     }
@@ -418,6 +423,7 @@ impl OctoPadApp {
         index: usize,
         action: &Action,
         count: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = self.palette(cx);
@@ -456,7 +462,8 @@ impl OctoPadApp {
                     .child(muted_text(&p, summary))
                     .when(self.kind_menu == Some(index), |this| {
                         this.child(self.kind_list(trigger, index, &action.kind, cx))
-                    }),
+                    })
+                    .child(self.action_form(trigger, index, action, window, cx)),
             )
             .child(self.row_button(
                 format!("up-{}-{index}", trigger.as_str()),

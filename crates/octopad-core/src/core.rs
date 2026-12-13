@@ -137,6 +137,8 @@ impl Core {
         let (command_tx, command_rx) = unbounded();
         if options.hardware {
             state.jobs = start_action_runner(&state, &command_tx, &subscribers);
+            state.outputs_source = system_outputs();
+            state.audio_outputs = (state.outputs_source)();
         }
 
         let worker_snapshot = snapshot.clone();
@@ -240,6 +242,20 @@ impl Drop for Core {
     }
 }
 
+fn system_outputs() -> Box<dyn Fn() -> Vec<crate::actions::AudioOutput> + Send> {
+    #[cfg(windows)]
+    {
+        Box::new(|| {
+            use crate::actions::SystemActions;
+            crate::platform::win::WindowsSystem::new().outputs()
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        Box::new(Vec::new)
+    }
+}
+
 /// The thread that runs a press's actions; its answers go to the subscribers.
 fn start_action_runner(
     state: &AppState,
@@ -321,6 +337,9 @@ struct AppState {
     /// Jobs decided during this step; sent only after the step's events are
     /// broadcast, so `[PRESS]` always reads before its `[ACTION]` lines.
     pending_jobs: Vec<Job>,
+    audio_outputs: Vec<crate::actions::AudioOutput>,
+    /// Where the device list comes from; the operating system when hardware is on.
+    outputs_source: Box<dyn Fn() -> Vec<crate::actions::AudioOutput> + Send>,
     /// True while any link to the pad is up; read by the action runner.
     pad_connected: Arc<AtomicBool>,
 }
@@ -365,6 +384,8 @@ impl AppState {
             ble_initial: Arc::new(Mutex::new(Vec::new())),
             jobs: None,
             pending_jobs: Vec::new(),
+            audio_outputs: Vec::new(),
+            outputs_source: Box::new(Vec::new),
             pad_connected: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -744,6 +765,7 @@ impl AppState {
             device: self.device.clone(),
             pad_synced: self.pad_synced,
             apps: Vec::new(),
+            audio_outputs: self.audio_outputs.clone(),
             ha: self.ha.clone(),
             updates: self.updates.clone(),
         }
@@ -1041,6 +1063,7 @@ impl AppState {
             | Command::CallHaService { .. } => events.push(Event::Unsupported {
                 command: "home assistant - lands in M4".into(),
             }),
+            Command::RefreshAudioOutputs => self.audio_outputs = (self.outputs_source)(),
             Command::RescanApps => events.push(Event::Unsupported {
                 command: "rescanApps - lands in M3".into(),
             }),
@@ -1664,6 +1687,24 @@ mod tests {
         state.on_line(TransportLink::Wired, "[DESKTOP] Button 1 -> SINGLE".into());
         let events = state.flush_jobs();
         assert!(failed(&events).is_some_and(|m| m.contains("action runner")));
+    }
+
+    #[test]
+    fn the_audio_device_list_is_refreshed_on_request() {
+        use crate::actions::AudioOutput;
+        let mut state = state();
+        assert!(state.snapshot().audio_outputs.is_empty());
+        state.outputs_source = Box::new(|| {
+            vec![AudioOutput {
+                id: "dev-1".into(),
+                name: "Speakers".into(),
+                is_default: true,
+            }]
+        });
+        state.apply(Command::RefreshAudioOutputs);
+        let outputs = state.snapshot().audio_outputs;
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].name, "Speakers");
     }
 
     #[test]

@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::actions::AudioOutput;
 use crate::config::{Button, Config};
 use crate::link::LinkStatus;
 
@@ -98,6 +99,8 @@ pub struct Snapshot {
     /// `Some(true)` once the action table is on the pad.
     pub pad_synced: Option<bool>,
     pub apps: Vec<AppEntry>,
+    /// Active output devices, for the `audio_output` action's chooser.
+    pub audio_outputs: Vec<AudioOutput>,
     pub ha: HaState,
     pub updates: UpdateState,
 }
@@ -122,6 +125,7 @@ impl Default for Snapshot {
             device: DeviceState::default(),
             pad_synced: None,
             apps: Vec::new(),
+            audio_outputs: Vec::new(),
             ha: HaState::default(),
             updates: UpdateState::default(),
         }

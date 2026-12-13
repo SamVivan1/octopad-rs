@@ -4,6 +4,8 @@
 //! here is interface state (which page is open, sidebar collapsed, console
 //! scrollback). All device and configuration logic lives in `octopad-core`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,6 +33,9 @@ pub struct OctoPadApp {
     pub(crate) trigger_tab: Trigger,
     /// Which action row has its kind list open.
     pub(crate) kind_menu: Option<usize>,
+    /// One text input per (trigger, row, field) of the open action forms.
+    pub(crate) field_inputs: RefCell<HashMap<String, Entity<InputState>>>,
+    pub(crate) field_subs: RefCell<Vec<Subscription>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -89,6 +94,8 @@ impl OctoPadApp {
             label_input,
             trigger_tab: Trigger::Single,
             kind_menu: None,
+            field_inputs: RefCell::new(HashMap::new()),
+            field_subs: RefCell::new(Vec::new()),
             _subscriptions: subscriptions,
         }
     }

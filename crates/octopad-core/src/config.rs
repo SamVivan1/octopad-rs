@@ -765,6 +765,31 @@ pub fn normalize_value(stored: Value) -> Value {
 }
 
 /// Built-in presets offered by the Profiles page.
+/// System-action presets: (id, name, category). The ids are shared with the
+/// Linux app so a profile stays portable.
+pub const SYSTEM_ACTION_PRESETS: [(&str, &str, &str); 10] = [
+    ("mic_toggle_mute", "Toggle Microphone Mute", "Audio"),
+    ("volume_up_5", "Volume Up (+5%)", "Audio"),
+    ("volume_down_5", "Volume Down (-5%)", "Audio"),
+    ("volume_toggle_mute", "Toggle Speaker Mute", "Audio"),
+    ("lock_screen", "Lock Windows Session", "System"),
+    ("open_terminal", "Open New Terminal", "System"),
+    ("screenshot_interactive", "Screenshot (Area)", "System"),
+    ("media_play_pause", "Media Play / Pause", "Media"),
+    ("media_next", "Media Next Track", "Media"),
+    ("media_prev", "Media Previous Track", "Media"),
+];
+
+/// Media keys the `media` action accepts.
+pub const MEDIA_KEYS: [(&str, &str); 6] = [
+    ("PLAY_PAUSE", "Play / Pause"),
+    ("NEXT_TRACK", "Next track"),
+    ("PREV_TRACK", "Previous track"),
+    ("VOL_UP", "Volume up"),
+    ("VOL_DOWN", "Volume down"),
+    ("MUTE", "Mute"),
+];
+
 pub const BUILT_IN_PRESETS: [(&str, &str, &str); 3] = [
     (
         "default",

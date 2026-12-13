@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::Action;
 
@@ -31,7 +31,7 @@ impl ActionResult {
 }
 
 /// One audio output device, for the `audio_output` action.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioOutput {
     pub id: String,
     pub name: String,
