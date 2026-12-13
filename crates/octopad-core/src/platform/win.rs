@@ -2,6 +2,7 @@
 //! land in later M2 tasks and fail by saying so until then.
 
 use std::mem::size_of;
+use std::process::Command;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
@@ -15,6 +16,7 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
+use windows::Win32::System::Shutdown::LockWorkStation;
 
 use super::keys::{self, KeyEvent};
 use super::{mute_message, volume_message, volume_target};
@@ -36,6 +38,12 @@ fn endpoint_volume(flow: EDataFlow) -> Option<IAudioEndpointVolume> {
 
 fn speaker_volume() -> Option<IAudioEndpointVolume> {
     endpoint_volume(eRender)
+}
+
+/// Is `exe` found in a `PATH` directory?
+fn on_path(exe: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(exe).is_file()))
 }
 
 pub struct WindowsSystem {
@@ -185,13 +193,33 @@ impl SystemActions for WindowsSystem {
         }
     }
     fn lock_screen(&mut self) -> ActionResult {
-        self.rest.lock_screen()
+        // SAFETY: no arguments; locks the interactive session.
+        match unsafe { LockWorkStation() } {
+            Ok(()) => ActionResult::ok("Locked the Windows session"),
+            Err(err) => ActionResult::fail(format!("Failed to lock the session: {err}")),
+        }
     }
     fn open_terminal(&mut self) -> ActionResult {
-        self.rest.open_terminal()
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x10;
+        if on_path("wt.exe")
+            && Command::new("wt.exe")
+                .creation_flags(CREATE_NEW_CONSOLE)
+                .spawn()
+                .is_ok()
+        {
+            return ActionResult::ok("Opened Windows Terminal");
+        }
+        match Command::new("cmd").args(["/c", "start", "cmd"]).spawn() {
+            Ok(_) => ActionResult::ok("Opened Command Prompt"),
+            Err(err) => ActionResult::fail(format!("Failed to open a terminal: {err}")),
+        }
     }
     fn screenshot(&mut self) -> ActionResult {
-        self.rest.screenshot()
+        match Command::new("explorer.exe").arg("ms-screenclip:").spawn() {
+            Ok(_) => ActionResult::ok("Snipping Tool opened"),
+            Err(err) => ActionResult::fail(format!("Failed to open the screenshot tool: {err}")),
+        }
     }
     fn launch(&mut self, target: &str) -> ActionResult {
         self.rest.launch(target)
