@@ -81,6 +81,11 @@ impl SerialManager {
         &self.available
     }
 
+    /// True after [`Self::release`] until [`Self::reconnect`].
+    pub fn is_released(&self) -> bool {
+        self.released
+    }
+
     pub fn preferred(&self) -> Option<&str> {
         self.preferred.as_deref()
     }

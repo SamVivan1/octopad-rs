@@ -8,6 +8,7 @@ mod app;
 mod forms;
 mod pages;
 mod theme;
+mod tray;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;

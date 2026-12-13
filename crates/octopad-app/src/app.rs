@@ -4,8 +4,9 @@
 //! here is interface state (which page is open, sidebar collapsed, console
 //! scrollback). All device and configuration logic lives in `octopad-core`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use octopad_core::{
 
 use crate::pages::Page;
 use crate::theme::{Palette, palette};
+use crate::tray::{Tray, TrayAction};
 
 pub struct OctoPadApp {
     core: Core,
@@ -45,6 +47,10 @@ pub struct OctoPadApp {
     /// Stop following new lines so the log can be read.
     pub(crate) console_paused: bool,
     pub(crate) console_scroll: ScrollHandle,
+    /// `None` when the system gave no tray icon; closing then really closes.
+    tray: Option<Tray>,
+    /// Set before a real quit so the close handler lets the window go.
+    quitting: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -63,7 +69,7 @@ impl OctoPadApp {
 
         // The core owns its own thread; the window polls the subscription and
         // repaints only when a new snapshot or event arrives.
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
@@ -78,9 +84,29 @@ impl OctoPadApp {
                         return;
                     }
                 }
+                let alive = this
+                    .update_in(cx, |app, window, cx| app.poll_tray(window, cx))
+                    .is_ok();
+                if !alive {
+                    return;
+                }
             }
         })
         .detach();
+
+        let tray = Tray::new(&snapshot);
+        let quitting = Rc::new(Cell::new(false));
+        {
+            let quitting = quitting.clone();
+            let has_tray = tray.is_some();
+            window.on_window_should_close(cx, move |window, _| {
+                if quitting.get() || !has_tray {
+                    return true;
+                }
+                crate::tray::set_visible(window, false);
+                false
+            });
+        }
 
         let label_input = cx.new(|cx| InputState::new(window, cx).placeholder("Button label"));
         let app_filter =
@@ -128,6 +154,8 @@ impl OctoPadApp {
             history_pos: None,
             console_paused: false,
             console_scroll: ScrollHandle::new(),
+            tray,
+            quitting,
             _subscriptions: subscriptions,
         }
     }
@@ -171,6 +199,26 @@ impl OctoPadApp {
             .ok();
         })
         .detach();
+    }
+
+    /// Run what was clicked in the tray menu.
+    fn poll_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tray) = self.tray.as_ref() else {
+            return;
+        };
+        for action in tray.poll() {
+            match action {
+                TrayAction::Show => {
+                    crate::tray::set_visible(window, true);
+                    window.activate_window();
+                }
+                TrayAction::Quit => {
+                    self.quitting.set(true);
+                    cx.quit();
+                }
+                TrayAction::Send(command) => self.send(command),
+            }
+        }
     }
 
     /// Send the console box's line to the pad and remember it.
@@ -235,6 +283,9 @@ impl OctoPadApp {
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
             Update::Snapshot(snapshot) => {
+                if let Some(tray) = self.tray.as_mut() {
+                    tray.sync(&snapshot);
+                }
                 self.snapshot = snapshot;
             }
             Update::Event(event) => match event {
@@ -264,6 +315,7 @@ impl OctoPadApp {
                 // Running the press is the action engine's job (M2).
                 Event::ButtonPressed { .. } => {}
                 Event::Quit => {
+                    self.quitting.set(true);
                     cx.quit();
                 }
             },

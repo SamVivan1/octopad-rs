@@ -42,7 +42,7 @@ Status: **done** = ported and covered by a test or visible in the window ·
 | Console scrollback | done | command box with history, port picker, clear, pause, copy (M3-08) |
 | Collapsible sidebar | done | menu button |
 | Toast / failure banner | done | `message_bar` |
-| Tray icon and menu | planned | M3 |
+| Tray icon and menu | done | `tray.rs`, ADR 0007 (M3-09) |
 | Single-instance activation | planned | M3 |
 
 ## Device links

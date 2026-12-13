@@ -145,8 +145,9 @@ This is pure logic with no I/O, which is why the ported test set from
 - **The core is synchronous.** One worker thread, blocking channels, no async
   runtime yet. Transports in M1 add threads; if a transport needs async, it
   gets its own runtime inside its module, not in the UI.
-- **No tray yet.** The tray menu arrives with M3; quitting currently closes the
-  window.
+- **Tray.** Closing the window hides it to the tray (ADR 0007); Quit from the
+  tray menu or the core really exits. Without a tray icon the window closes
+  for real.
 
 ## Where the next work goes
 

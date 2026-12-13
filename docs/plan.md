@@ -92,7 +92,7 @@ M1 ────────────────────► M6
 Each is tracked as an ADR so the answer lands where the next reader looks.
 
 1. **File dialogs** for import/export — [`decisions/0006`](decisions/0006-file-dialogs.md), decided: GPUI's own dialogs.
-2. **Tray** support in GPUI — [`decisions/0007`](decisions/0007-tray.md), decided: GPUI's own dialogs.
+2. **Tray** support in GPUI — [`decisions/0007`](decisions/0007-tray.md), decided: `tray-icon`.
 3. **HTTP client** for HA and updates — undecided; record before M4. The
    candidates are `ureq` (blocking, small) and `reqwest`; the update path may
    reuse whichever is chosen.

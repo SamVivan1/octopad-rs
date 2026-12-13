@@ -777,6 +777,10 @@ impl AppState {
                 .serial_io
                 .as_ref()
                 .and_then(|manager| manager.preferred().map(str::to_owned)),
+            usb_released: self
+                .serial_io
+                .as_ref()
+                .is_some_and(|manager| manager.is_released()),
             ble: self.ble.clone(),
             device: self.device.clone(),
             pad_synced: self.pad_synced,

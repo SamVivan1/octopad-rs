@@ -98,6 +98,8 @@ pub struct Snapshot {
     pub usb_ports: Vec<String>,
     /// The port the user pinned, or `None` for "any".
     pub usb_selected: Option<String>,
+    /// The user freed the USB port (for flashing); scanning is off.
+    pub usb_released: bool,
     pub ble: TransportState,
     pub device: DeviceState,
     /// `Some(true)` once the action table is on the pad.
@@ -127,6 +129,7 @@ impl Default for Snapshot {
             serial: TransportState::default(),
             usb_ports: Vec::new(),
             usb_selected: None,
+            usb_released: false,
             ble: TransportState::default(),
             device: DeviceState::default(),
             pad_synced: None,
