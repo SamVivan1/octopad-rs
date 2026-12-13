@@ -29,8 +29,8 @@ the Python behaviour (64 core tests), and the window renders it.
 |-----------|-------|-------|
 | M0 | core (config, protocol, links, presets, storage) + window shell | done |
 | M1 | USB serial and BLE transports, live pad state, firmware sync | done |
-| M2 | action execution: keyboard, media, audio, launch app, scripts | next |
-| M3 | action editor, app discovery, profile import/export, tray | planned |
+| M2 | action execution: keyboard, media, audio, launch app, scripts | done |
+| M3 | action editor, app discovery, profile import/export, tray | next |
 | M4 | Home Assistant (entities, services, webhooks) | planned |
 | M5 | updates: signed feed, app update, OTA over USB and BLE | planned |
 | M6 | Linux: transports, actions, tray, packaging | planned |

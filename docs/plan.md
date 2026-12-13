@@ -74,7 +74,8 @@ M1 ────────────────────► M6
 - M1: done. `cargo test` → 104 tests plus 10 hardware tests (`--ignored`), clippy
   clean; verified on a real pad over USB and BLE. Eight hardware checklist items
   are carried forward, listed in the milestone.
-- M2: **next**.
+- M2: done. 137 tests plus 18 hardware tests; all kinds dispatch, Windows implementation complete, a real press runs once. HA actions refuse until M4.
+- M3: **next**.
 
 ## Risks
 

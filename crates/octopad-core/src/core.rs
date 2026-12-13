@@ -153,9 +153,12 @@ impl Core {
                     let command = match command_rx.recv_timeout(TICK) {
                         Ok(command) => command,
                         Err(RecvTimeoutError::Timeout) => {
-                            let events = state.poll_serial(Instant::now());
+                            let mut events = state.poll_serial(Instant::now());
                             if !events.is_empty() {
-                                for event in events {
+                                for event in events.drain(..) {
+                                    broadcast(&worker_subscribers, Update::Event(event));
+                                }
+                                for event in state.flush_jobs() {
                                     broadcast(&worker_subscribers, Update::Event(event));
                                 }
                                 publish(&state, &worker_snapshot, &worker_subscribers);
@@ -173,6 +176,9 @@ impl Core {
                             publish(&state, &worker_snapshot, &worker_subscribers);
                             return;
                         }
+                    }
+                    for event in state.flush_jobs() {
+                        broadcast(&worker_subscribers, Update::Event(event));
                     }
                     publish(&state, &worker_snapshot, &worker_subscribers);
                     if quit {
@@ -312,6 +318,9 @@ struct AppState {
     ble_initial: Arc<Mutex<Vec<String>>>,
     /// Where a press's action list goes; the runner thread executes it.
     jobs: Option<Sender<Job>>,
+    /// Jobs decided during this step; sent only after the step's events are
+    /// broadcast, so `[PRESS]` always reads before its `[ACTION]` lines.
+    pending_jobs: Vec<Job>,
     /// True while any link to the pad is up; read by the action runner.
     pad_connected: Arc<AtomicBool>,
 }
@@ -355,8 +364,25 @@ impl AppState {
             ble_io: None,
             ble_initial: Arc::new(Mutex::new(Vec::new())),
             jobs: None,
+            pending_jobs: Vec::new(),
             pad_connected: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Hand the decided jobs to the runner; call after broadcasting the events
+    /// of the step that decided them.
+    fn flush_jobs(&mut self) -> Vec<Event> {
+        let jobs = std::mem::take(&mut self.pending_jobs);
+        let mut events = Vec::new();
+        for job in jobs {
+            let queued = self.jobs.as_ref().is_some_and(|tx| tx.send(job).is_ok());
+            if !queued {
+                events.push(Event::failed(
+                    "Actions cannot run: the action runner is not available",
+                ));
+            }
+        }
+        events
     }
 
     fn refresh_flags(&self) {
@@ -628,17 +654,12 @@ impl AppState {
         if !self.links.allows(link, &press) {
             return vec![info_console(format!("[IGNORED] {what}: duplicate"))];
         }
-        let mut events = vec![
+        let events = vec![
             info_console(format!("[PRESS] {what}")),
             Event::ButtonPressed { link, press },
         ];
         if let Some(job) = self.job_for(&press) {
-            let queued = self.jobs.as_ref().is_some_and(|tx| tx.send(job).is_ok());
-            if !queued {
-                events.push(Event::failed(
-                    "Actions cannot run: the action runner is not available",
-                ));
-            }
+            self.pending_jobs.push(job);
         }
         events
     }
@@ -1581,10 +1602,16 @@ mod tests {
         );
         let line = "[DESKTOP] Button 3 -> DOUBLE";
         state.on_line(TransportLink::Wired, line.into());
+        assert!(
+            jobs.try_recv().is_err(),
+            "nothing is sent before the events go out"
+        );
+        state.flush_jobs();
         let job = jobs.try_recv().expect("a job");
         assert_eq!(job.label, "Button 3 / double");
         assert_eq!(job.actions.len(), 2, "none slots are not queued");
         state.on_line(TransportLink::Wired, line.into());
+        state.flush_jobs();
         assert!(jobs.try_recv().is_err(), "the duplicate queued nothing");
     }
 
@@ -1608,10 +1635,13 @@ mod tests {
         for line in ["[DESKTOP] Button 1 -> SINGLE", "[DESKTOP] Button 8 -> HOLD"] {
             state.on_line(TransportLink::Wired, line.into());
         }
+        state.flush_jobs();
         assert!(jobs.try_recv().is_err(), "desktop buttons are unbound");
         state.on_line(TransportLink::Bluetooth, "[HA] Button 1 -> SINGLE".into());
+        state.flush_jobs();
         assert!(jobs.try_recv().is_err(), "not the active link");
         state.on_line(TransportLink::Wired, "[HA] Button 1 -> SINGLE".into());
+        state.flush_jobs();
         assert_eq!(
             jobs.try_recv().expect("the HA binding").label,
             "Button 1 / single"
@@ -1631,7 +1661,8 @@ mod tests {
             Trigger::Single,
             vec![Action::new("delay")],
         );
-        let events = state.on_line(TransportLink::Wired, "[DESKTOP] Button 1 -> SINGLE".into());
+        state.on_line(TransportLink::Wired, "[DESKTOP] Button 1 -> SINGLE".into());
+        let events = state.flush_jobs();
         assert!(failed(&events).is_some_and(|m| m.contains("action runner")));
     }
 
@@ -1690,7 +1721,12 @@ mod tests {
     fn hardware_press_runs_one_sequence() {
         let tmp = dir("e2e");
         let paths = CorePaths::at(&tmp);
-        let mut config = Config::default();
+        // The pad reports presses over Bluetooth only (`link=BLE`), so a cable
+        // plus the Auto policy would, correctly, ignore them.
+        let mut config = Config {
+            input_link: InputLinkPolicy::Bluetooth,
+            ..Config::default()
+        };
         for mode in 0..config.modes.len() {
             for button in 0..config.modes[mode].buttons.len() {
                 for trigger in Trigger::ALL {
