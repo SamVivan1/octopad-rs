@@ -23,6 +23,7 @@
 //! without changing any of the logic.
 
 pub mod actions;
+pub mod apps;
 pub mod command;
 pub mod config;
 pub mod core;

@@ -139,6 +139,8 @@ impl Core {
             state.jobs = start_action_runner(&state, &command_tx, &subscribers);
             state.outputs_source = system_outputs();
             state.audio_outputs = (state.outputs_source)();
+            state.apps_source = Box::new(|| crate::apps::scan(&crate::apps::start_menu_dirs()));
+            state.apps = (state.apps_source)();
         }
 
         let worker_snapshot = snapshot.clone();
@@ -338,6 +340,9 @@ struct AppState {
     /// broadcast, so `[PRESS]` always reads before its `[ACTION]` lines.
     pending_jobs: Vec<Job>,
     audio_outputs: Vec<crate::actions::AudioOutput>,
+    apps: Vec<crate::snapshot::AppEntry>,
+    /// Where the application list comes from; the Start Menu when hardware is on.
+    apps_source: Box<dyn Fn() -> Vec<crate::snapshot::AppEntry> + Send>,
     /// Where the device list comes from; the operating system when hardware is on.
     outputs_source: Box<dyn Fn() -> Vec<crate::actions::AudioOutput> + Send>,
     /// True while any link to the pad is up; read by the action runner.
@@ -385,6 +390,8 @@ impl AppState {
             jobs: None,
             pending_jobs: Vec::new(),
             audio_outputs: Vec::new(),
+            apps: Vec::new(),
+            apps_source: Box::new(Vec::new),
             outputs_source: Box::new(Vec::new),
             pad_connected: Arc::new(AtomicBool::new(false)),
         }
@@ -764,7 +771,7 @@ impl AppState {
             ble: self.ble.clone(),
             device: self.device.clone(),
             pad_synced: self.pad_synced,
-            apps: Vec::new(),
+            apps: self.apps.clone(),
             audio_outputs: self.audio_outputs.clone(),
             ha: self.ha.clone(),
             updates: self.updates.clone(),
@@ -1064,9 +1071,13 @@ impl AppState {
                 command: "home assistant - lands in M4".into(),
             }),
             Command::RefreshAudioOutputs => self.audio_outputs = (self.outputs_source)(),
-            Command::RescanApps => events.push(Event::Unsupported {
-                command: "rescanApps - lands in M3".into(),
-            }),
+            Command::RescanApps => {
+                self.apps = (self.apps_source)();
+                events.push(Event::toast(
+                    Level::Info,
+                    format!("Found {} applications", self.apps.len()),
+                ));
+            }
             Command::CheckUpdates
             | Command::InstallAppUpdate
             | Command::InstallFirmware
@@ -1705,6 +1716,23 @@ mod tests {
         let outputs = state.snapshot().audio_outputs;
         assert_eq!(outputs.len(), 1);
         assert_eq!(outputs[0].name, "Speakers");
+    }
+
+    #[test]
+    fn a_rescan_replaces_the_application_list_and_says_how_many() {
+        use crate::snapshot::AppEntry;
+        let mut state = state();
+        assert!(state.snapshot().apps.is_empty());
+        state.apps_source = Box::new(|| {
+            vec![AppEntry {
+                name: "Notepad".into(),
+                id: "C:\\x\\Notepad.lnk".into(),
+            }]
+        });
+        let events = state.apply(Command::RescanApps);
+        assert_eq!(state.snapshot().apps.len(), 1);
+        assert!(events.iter().any(|e| matches!(e,
+            Event::Toast { message, .. } if message == "Found 1 applications")));
     }
 
     #[test]
