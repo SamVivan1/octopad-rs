@@ -1,0 +1,355 @@
+//! Windows: `SendInput` for shortcuts, text and media keys. The other actions
+//! land in later M2 tasks and fail by saying so until then.
+
+use std::mem::size_of;
+
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY,
+};
+
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+};
+
+use super::keys::{self, KeyEvent};
+use super::{mute_message, volume_message, volume_target};
+use crate::actions::{ActionResult, AudioOutput, SystemActions, UnsupportedPlatform};
+
+/// Endpoint volume of the default speakers; `None` when Core Audio is unusable.
+fn speaker_volume() -> Option<IAudioEndpointVolume> {
+    // SAFETY: plain COM calls; initialisation is idempotent per thread.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        device
+            .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+            .ok()
+    }
+}
+
+pub struct WindowsSystem {
+    rest: UnsupportedPlatform,
+}
+
+impl WindowsSystem {
+    pub fn new() -> Self {
+        Self {
+            rest: UnsupportedPlatform,
+        }
+    }
+}
+
+impl Default for WindowsSystem {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn to_input(event: KeyEvent) -> INPUT {
+    let (vk, scan, flags) = match event {
+        KeyEvent::Vk { vk, up, extended } => {
+            let mut flags = KEYBD_EVENT_FLAGS(0);
+            if up {
+                flags |= KEYEVENTF_KEYUP;
+            }
+            if extended {
+                flags |= KEYEVENTF_EXTENDEDKEY;
+            }
+            (vk, 0, flags)
+        }
+        KeyEvent::Unit { unit, up } => {
+            let mut flags = KEYEVENTF_UNICODE;
+            if up {
+                flags |= KEYEVENTF_KEYUP;
+            }
+            (0, unit, flags)
+        }
+    };
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+/// Inject the events in one call so other input cannot interleave.
+pub fn send(events: &[KeyEvent]) -> Result<(), String> {
+    if events.is_empty() {
+        return Ok(());
+    }
+    let inputs: Vec<INPUT> = events.iter().copied().map(to_input).collect();
+    // SAFETY: `inputs` is a valid slice of fully initialised INPUT structs and
+    // the size passed is that of one INPUT.
+    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) } as usize;
+    if sent == inputs.len() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Windows accepted {sent} of {} key events (a window running as administrator may be blocking input)",
+            inputs.len()
+        ))
+    }
+}
+
+fn result(sent: Result<(), String>, ok_message: String) -> ActionResult {
+    match sent {
+        Ok(()) => ActionResult::ok(ok_message),
+        Err(message) => ActionResult::fail(message),
+    }
+}
+
+impl SystemActions for WindowsSystem {
+    fn shortcut(&mut self, modifiers: &[String], key: &str) -> ActionResult {
+        match keys::shortcut_events(modifiers, key) {
+            Ok(events) => result(send(&events), "Shortcut sent".into()),
+            Err(message) => ActionResult::fail(message),
+        }
+    }
+
+    fn text(&mut self, text: &str) -> ActionResult {
+        result(send(&keys::text_events(text)), "Text typed".into())
+    }
+
+    fn media(&mut self, key: &str) -> ActionResult {
+        match keys::media_events(key) {
+            Some(events) => result(send(&events), format!("Media key {key} sent")),
+            None => ActionResult::fail(format!("Unknown media key: {key}")),
+        }
+    }
+
+    fn volume(&mut self, delta: f32) -> ActionResult {
+        let Some(endpoint) = speaker_volume() else {
+            return self.media(if delta > 0.0 { "VOL_UP" } else { "VOL_DOWN" });
+        };
+        // SAFETY: `endpoint` is a live COM interface.
+        unsafe {
+            let current = match endpoint.GetMasterVolumeLevelScalar() {
+                Ok(level) => level,
+                Err(err) => return ActionResult::fail(format!("Volume change failed: {err}")),
+            };
+            let target = volume_target(current, delta);
+            match endpoint.SetMasterVolumeLevelScalar(target, std::ptr::null()) {
+                Ok(()) => ActionResult::ok(volume_message(target)),
+                Err(err) => ActionResult::fail(format!("Volume change failed: {err}")),
+            }
+        }
+    }
+    fn toggle_mute(&mut self) -> ActionResult {
+        let Some(endpoint) = speaker_volume() else {
+            return self.media("MUTE");
+        };
+        // SAFETY: `endpoint` is a live COM interface.
+        unsafe {
+            let muted = match endpoint.GetMute() {
+                Ok(flag) => flag.as_bool(),
+                Err(err) => return ActionResult::fail(format!("Mute toggle failed: {err}")),
+            };
+            match endpoint.SetMute(!muted, std::ptr::null()) {
+                Ok(()) => ActionResult::ok(mute_message(muted, "Speaker")),
+                Err(err) => ActionResult::fail(format!("Mute toggle failed: {err}")),
+            }
+        }
+    }
+    fn toggle_mic(&mut self) -> ActionResult {
+        self.rest.toggle_mic()
+    }
+    fn lock_screen(&mut self) -> ActionResult {
+        self.rest.lock_screen()
+    }
+    fn open_terminal(&mut self) -> ActionResult {
+        self.rest.open_terminal()
+    }
+    fn screenshot(&mut self) -> ActionResult {
+        self.rest.screenshot()
+    }
+    fn launch(&mut self, target: &str) -> ActionResult {
+        self.rest.launch(target)
+    }
+    fn switch_output(&mut self, device_id: &str) -> ActionResult {
+        self.rest.switch_output(device_id)
+    }
+    fn outputs(&mut self) -> Vec<AudioOutput> {
+        self.rest.outputs()
+    }
+    fn script(&mut self, script: &str) -> ActionResult {
+        self.rest.script(script)
+    }
+}
+
+#[cfg(test)]
+mod audio_hardware {
+    use super::*;
+
+    #[test]
+    #[ignore = "changes the real speaker volume and mute, then restores them"]
+    fn volume_and_mute_round_trip() {
+        let endpoint = speaker_volume().expect("default speakers");
+        // SAFETY: live COM interface.
+        let (level, muted) = unsafe {
+            (
+                endpoint.GetMasterVolumeLevelScalar().unwrap(),
+                endpoint.GetMute().unwrap().as_bool(),
+            )
+        };
+        let mut system = WindowsSystem::new();
+        let delta = if level > 0.5 { -0.05 } else { 0.05 };
+        let result = system.volume(delta);
+        assert!(result.ok, "{result:?}");
+        let after = unsafe { endpoint.GetMasterVolumeLevelScalar().unwrap() };
+        assert!(
+            (after - volume_target(level, delta)).abs() < 0.02,
+            "{level} -> {after}"
+        );
+        let first = system.toggle_mute();
+        assert!(
+            first.ok && first.message == mute_message(muted, "Speaker"),
+            "{first:?}"
+        );
+        assert!(system.toggle_mute().ok);
+        unsafe {
+            endpoint
+                .SetMasterVolumeLevelScalar(level, std::ptr::null())
+                .unwrap();
+            endpoint.SetMute(muted, std::ptr::null()).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod hardware {
+    //! Watches what really reaches the keyboard stack with a low-level hook, and
+    //! swallows injected events so nothing is typed into any window.
+
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, MSG, PostThreadMessageW, SetWindowsHookExW,
+        UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_QUIT,
+    };
+
+    use super::*;
+
+    /// (vkCode, scanCode, is_key_up)
+    static SEEN: Mutex<Vec<(u32, u32, bool)>> = Mutex::new(Vec::new());
+    const LLKHF_INJECTED: u32 = 0x10;
+
+    unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 {
+            // SAFETY: for WH_KEYBOARD_LL, lparam points at a KBDLLHOOKSTRUCT.
+            let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+            if info.flags.0 & LLKHF_INJECTED != 0 {
+                let up = matches!(wparam.0 as u32, 0x101 | 0x105);
+                SEEN.lock().unwrap().push((info.vkCode, info.scanCode, up));
+                return LRESULT(1); // swallow: never reaches an application
+            }
+        }
+        // SAFETY: forwarding the unchanged hook arguments.
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+
+    /// Run `act` with the hook installed; returns what was injected.
+    fn observe(act: impl FnOnce()) -> Vec<(u32, u32, bool)> {
+        SEEN.lock().unwrap().clear();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let watcher = std::thread::spawn(move || {
+            // SAFETY: standard hook install + message loop on this thread.
+            unsafe {
+                let module = GetModuleHandleW(None).unwrap();
+                let handle =
+                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), Some(module.into()), 0).unwrap();
+                ready_tx.send(GetCurrentThreadId()).unwrap();
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
+                let _ = UnhookWindowsHookEx(handle);
+            }
+        });
+        let thread_id = ready_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        act();
+        std::thread::sleep(Duration::from_millis(300));
+        // SAFETY: posting WM_QUIT to the watcher's own message queue.
+        unsafe {
+            let _ = PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+        watcher.join().unwrap();
+        SEEN.lock().unwrap().clone()
+    }
+
+    fn norm(vk: u32) -> u32 {
+        match vk {
+            0xA0 | 0xA1 => 0x10,
+            0xA2 | 0xA3 => 0x11,
+            0xA4 | 0xA5 => 0x12,
+            other => other,
+        }
+    }
+
+    #[test]
+    #[ignore = "injects (and swallows) real keyboard events"]
+    fn shortcut_reaches_the_keyboard_stack_in_order() {
+        let seen = observe(|| {
+            let result = WindowsSystem::new().shortcut(&["ctrl".into(), "shift".into()], "t");
+            assert!(result.ok, "{result:?}");
+        });
+        let got: Vec<(u32, bool)> = seen.iter().map(|&(vk, _, up)| (norm(vk), up)).collect();
+        assert_eq!(
+            got,
+            [
+                (0x11, false),
+                (0x10, false),
+                (0x54, false),
+                (0x54, true),
+                (0x10, true),
+                (0x11, true)
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "injects (and swallows) real keyboard events"]
+    fn text_is_typed_as_unicode_packets_with_surrogate_pairs() {
+        let seen = observe(|| {
+            let result = WindowsSystem::new().text("aé\u{1F600}\n");
+            assert!(result.ok, "{result:?}");
+        });
+        // VK_PACKET (0xE7) carries the UTF-16 unit in the scan code.
+        let units: Vec<u32> = seen
+            .iter()
+            .filter(|(vk, _, up)| *vk == 0xE7 && !*up)
+            .map(|&(_, scan, _)| scan)
+            .collect();
+        assert_eq!(units, [0x61, 0xE9, 0xD83D, 0xDE00]);
+        assert!(
+            seen.iter().any(|&(vk, _, up)| vk == 0x0D && !up),
+            "Enter went through"
+        );
+    }
+
+    #[test]
+    #[ignore = "injects (and swallows) real keyboard events"]
+    fn media_keys_reach_the_stack() {
+        let seen = observe(|| {
+            assert!(WindowsSystem::new().media("NEXT_TRACK").ok);
+        });
+        assert_eq!(
+            seen.iter().map(|&(vk, _, up)| (vk, up)).collect::<Vec<_>>(),
+            [(0xB0, false), (0xB0, true)]
+        );
+    }
+}

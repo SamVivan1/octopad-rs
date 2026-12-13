@@ -22,6 +22,7 @@
 //! same core can later drive a different toolkit or another language over FFI
 //! without changing any of the logic.
 
+pub mod actions;
 pub mod command;
 pub mod config;
 pub mod core;
@@ -29,10 +30,12 @@ pub mod error;
 pub mod event;
 pub mod firmware;
 pub mod link;
+pub mod platform;
 pub mod protocol;
 pub mod semver;
 pub mod snapshot;
 pub mod storage;
+pub mod transport;
 
 pub use command::{Command, TimingField};
 pub use config::{Action, Button, Config, InputLinkPolicy, Mode, ModeId, Trigger, TriggerSlot};

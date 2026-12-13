@@ -1,0 +1,352 @@
+use std::cell::RefCell;
+
+use serde_json::json;
+
+use super::*;
+
+#[derive(Default)]
+struct Fake {
+    calls: Vec<String>,
+    default_output: String,
+    fail_switch: bool,
+}
+
+impl Fake {
+    fn rec(&mut self, text: impl Into<String>) -> ActionResult {
+        let text = text.into();
+        self.calls.push(text.clone());
+        ActionResult::ok(text)
+    }
+}
+
+impl SystemActions for Fake {
+    fn shortcut(&mut self, modifiers: &[String], key: &str) -> ActionResult {
+        self.rec(format!("shortcut {}+{key}", modifiers.join("+")))
+    }
+    fn text(&mut self, text: &str) -> ActionResult {
+        self.rec(format!("text {text}"))
+    }
+    fn media(&mut self, key: &str) -> ActionResult {
+        self.rec(format!("media {key}"))
+    }
+    fn volume(&mut self, delta: f32) -> ActionResult {
+        self.rec(format!("volume {delta:+.2}"))
+    }
+    fn toggle_mute(&mut self) -> ActionResult {
+        self.rec("mute")
+    }
+    fn toggle_mic(&mut self) -> ActionResult {
+        self.rec("mic")
+    }
+    fn lock_screen(&mut self) -> ActionResult {
+        self.rec("lock")
+    }
+    fn open_terminal(&mut self) -> ActionResult {
+        self.rec("terminal")
+    }
+    fn screenshot(&mut self) -> ActionResult {
+        self.rec("screenshot")
+    }
+    fn launch(&mut self, target: &str) -> ActionResult {
+        self.rec(format!("launch {target}"))
+    }
+    fn switch_output(&mut self, id: &str) -> ActionResult {
+        if self.fail_switch {
+            return ActionResult::fail("device gone");
+        }
+        self.rec(format!("output {id}"))
+    }
+    fn outputs(&mut self) -> Vec<AudioOutput> {
+        vec![AudioOutput {
+            id: self.default_output.clone(),
+            name: "x".into(),
+            is_default: true,
+        }]
+    }
+    fn script(&mut self, script: &str) -> ActionResult {
+        self.rec(format!("script {script}"))
+    }
+}
+
+#[derive(Default)]
+struct Pad {
+    sent: Vec<String>,
+    switched: Vec<u8>,
+    connected: bool,
+}
+
+impl PadControl for Pad {
+    fn send_command(&mut self, line: &str) -> bool {
+        self.sent.push(line.into());
+        self.connected
+    }
+    fn switch_host(&mut self, slot: u8) -> bool {
+        self.switched.push(slot);
+        self.connected
+    }
+}
+
+fn run(action: Action, system: &mut Fake, pad: &mut Pad) -> (ActionResult, Vec<Duration>) {
+    let slept = RefCell::new(Vec::new());
+    let sleep = |d: Duration| slept.borrow_mut().push(d);
+    let result = Executor {
+        system,
+        pad,
+        home_assistant: &mut HomeAssistantNotReady,
+        sleep: &sleep,
+    }
+    .execute(&action);
+    (result, slept.into_inner())
+}
+
+fn exec(action: Action) -> (ActionResult, Fake) {
+    let mut system = Fake::default();
+    let (result, _) = run(action, &mut system, &mut Pad::default());
+    (result, system)
+}
+
+#[test]
+fn unknown_kinds_name_themselves() {
+    let (result, system) = exec(Action::new("teleport"));
+    assert_eq!(result, ActionResult::fail("Unknown action type: teleport"));
+    assert!(system.calls.is_empty());
+}
+
+#[test]
+fn mode_toggle_explains_the_firmware_owns_the_layer() {
+    let (result, _) = exec(Action::new("mode_toggle"));
+    assert!(result.ok);
+    assert!(result.message.contains("firmware"));
+}
+
+#[test]
+fn shortcut_and_text_pass_their_fields_through() {
+    let (result, system) = exec(
+        Action::new("shortcut")
+            .with("modifiers", json!(["ctrl", "shift"]))
+            .with("key", "T"),
+    );
+    assert!(result.ok);
+    assert_eq!(system.calls, ["shortcut ctrl+shift+T"]);
+
+    let (empty, system) = exec(Action::new("text").with("text", ""));
+    assert_eq!(empty, ActionResult::fail("Empty text"));
+    assert!(system.calls.is_empty());
+    let (typed, system) = exec(Action::new("text").with("text", "héllo"));
+    assert!(typed.ok);
+    assert_eq!(system.calls, ["text héllo"]);
+}
+
+#[test]
+fn media_keys_map_like_the_python_app() {
+    for (key, call) in [
+        ("MUTE", "mute"),
+        ("VOL_UP", "volume +0.05"),
+        ("VOL_DOWN", "volume -0.05"),
+        ("PLAY_PAUSE", "media PLAY_PAUSE"),
+        ("NEXT_TRACK", "media NEXT_TRACK"),
+    ] {
+        let (_, system) = exec(Action::new("media").with("mediaKey", key));
+        assert_eq!(system.calls, [call], "{key}");
+    }
+}
+
+#[test]
+fn system_presets_dispatch_and_unknown_ones_are_named() {
+    for (preset, call) in [
+        ("mic_toggle_mute", "mic"),
+        ("volume_toggle_mute", "mute"),
+        ("volume_up_5", "volume +0.05"),
+        ("volume_down_5", "volume -0.05"),
+        ("lock_screen", "lock"),
+        ("open_terminal", "terminal"),
+        ("screenshot_interactive", "screenshot"),
+        ("media_play_pause", "media PLAY_PAUSE"),
+        ("media_next", "media NEXT_TRACK"),
+        ("media_prev", "media PREV_TRACK"),
+    ] {
+        let (_, system) = exec(Action::new("system_action").with("presetId", preset));
+        assert_eq!(system.calls, [call], "{preset}");
+    }
+    let (result, _) = exec(Action::new("system_action").with("presetId", "dance"));
+    assert_eq!(result, ActionResult::fail("Unknown preset: dance"));
+    let (result, _) = exec(Action::new("system_action"));
+    assert_eq!(result, ActionResult::fail("Unknown preset: None"));
+}
+
+#[test]
+fn launch_prefers_the_desktop_id_and_refuses_an_empty_target() {
+    let (_, system) = exec(
+        Action::new("launch_app")
+            .with("desktopId", "calc.lnk")
+            .with("path", "C:\\x.exe"),
+    );
+    assert_eq!(system.calls, ["launch calc.lnk"]);
+    let (_, system) = exec(Action::new("launch_app").with("path", "C:\\x.exe"));
+    assert_eq!(system.calls, ["launch C:\\x.exe"]);
+    let (result, _) = exec(Action::new("launch_app"));
+    assert_eq!(
+        result,
+        ActionResult::fail("Target path or application is empty")
+    );
+}
+
+#[test]
+fn scripts_are_trimmed_and_empty_ones_refused() {
+    let (_, system) = exec(Action::new("bash_script").with("script", "  echo hi \n"));
+    assert_eq!(system.calls, ["script echo hi"]);
+    let (result, _) = exec(Action::new("bash_script").with("script", "   "));
+    assert_eq!(result, ActionResult::fail("Script content is empty"));
+}
+
+#[test]
+fn delay_is_clamped_and_validated() {
+    let mut system = Fake::default();
+    let mut pad = Pad::default();
+    let (result, slept) = run(
+        Action::new("delay").with("seconds", 5000),
+        &mut system,
+        &mut pad,
+    );
+    assert_eq!(slept, [Duration::from_secs(600)]);
+    assert_eq!(result, ActionResult::ok("Waited 600s."));
+
+    let (_, slept) = run(Action::new("delay"), &mut system, &mut pad);
+    assert_eq!(
+        slept,
+        [Duration::from_millis(500)],
+        "default is half a second"
+    );
+    let (_, slept) = run(
+        Action::new("delay").with("seconds", -3),
+        &mut system,
+        &mut pad,
+    );
+    assert_eq!(slept, [Duration::ZERO]);
+    let (result, slept) = run(
+        Action::new("delay").with("seconds", "soon"),
+        &mut system,
+        &mut pad,
+    );
+    assert_eq!(result, ActionResult::fail("Delay needs a valid duration."));
+    assert!(slept.is_empty());
+}
+
+#[test]
+fn host_switch_targets() {
+    let mut system = Fake::default();
+    let mut pad = Pad {
+        connected: true,
+        ..Pad::default()
+    };
+    let (next, _) = run(Action::new("host_switch"), &mut system, &mut pad);
+    assert_eq!(next, ActionResult::ok("Switched the pad to the next host"));
+    assert_eq!(pad.sent, ["HOST:NEXT"]);
+
+    let (two, _) = run(
+        Action::new("host_switch").with("host", 1),
+        &mut system,
+        &mut pad,
+    );
+    assert_eq!(two, ActionResult::ok("Switched the pad to Host 2"));
+    assert_eq!(pad.switched, [1]);
+    run(
+        Action::new("host_switch").with("host", "0"),
+        &mut system,
+        &mut pad,
+    );
+    assert_eq!(pad.switched, [1, 0]);
+
+    let (bad, _) = run(
+        Action::new("host_switch").with("host", "left"),
+        &mut system,
+        &mut pad,
+    );
+    assert_eq!(bad, ActionResult::fail("Invalid host target"));
+
+    pad.connected = false;
+    let (down, _) = run(
+        Action::new("host_switch").with("host", 1),
+        &mut system,
+        &mut pad,
+    );
+    assert_eq!(down, ActionResult::fail("Pad is not connected"));
+}
+
+#[test]
+fn audio_output_cycles_to_the_sink_after_the_current_default() {
+    let sinks = json!([
+        {"name": "dev-a", "description": "Speakers"},
+        {"name": "dev-b", "description": "Headphones"},
+        {"name": "", "description": "ignored"},
+    ]);
+    let mut system = Fake {
+        default_output: "dev-a".into(),
+        ..Fake::default()
+    };
+    let (result, _) = run(
+        Action::new("audio_output").with("sinks", sinks.clone()),
+        &mut system,
+        &mut Pad::default(),
+    );
+    assert_eq!(result, ActionResult::ok("Audio output: Headphones"));
+    assert_eq!(system.calls, ["output dev-b"]);
+
+    system.default_output = "dev-b".into();
+    system.calls.clear();
+    run(
+        Action::new("audio_output").with("sinks", sinks.clone()),
+        &mut system,
+        &mut Pad::default(),
+    );
+    assert_eq!(system.calls, ["output dev-a"], "wraps around");
+
+    system.default_output = "somewhere-else".into();
+    system.calls.clear();
+    run(
+        Action::new("audio_output").with("sinks", sinks.clone()),
+        &mut system,
+        &mut Pad::default(),
+    );
+    assert_eq!(
+        system.calls,
+        ["output dev-a"],
+        "unknown default starts at the first"
+    );
+
+    system.fail_switch = true;
+    let (failed, _) = run(
+        Action::new("audio_output").with("sinks", sinks),
+        &mut system,
+        &mut Pad::default(),
+    );
+    assert_eq!(failed, ActionResult::fail("device gone"));
+
+    let (none, _) = exec(Action::new("audio_output"));
+    assert_eq!(none, ActionResult::fail("No audio output selected"));
+}
+
+#[test]
+fn home_assistant_actions_refuse_honestly_until_m4() {
+    let (result, _) = exec(Action::new("ha_webhook").with("url", "http://x/hook"));
+    assert!(!result.ok && result.message.contains("M4"));
+    let (empty, _) = exec(Action::new("ha_webhook"));
+    assert_eq!(
+        empty,
+        ActionResult::fail("Home Assistant Webhook URL is empty")
+    );
+    let (unset, _) = exec(Action::new("home_assistant").with("service", ""));
+    assert_eq!(
+        unset,
+        ActionResult::fail("Home Assistant domain or service not set")
+    );
+}
+
+#[test]
+fn the_platform_stub_never_pretends() {
+    let mut stub = UnsupportedPlatform;
+    let result = stub.lock_screen();
+    assert!(!result.ok);
+    assert!(result.message.contains("not available"));
+    assert!(stub.outputs().is_empty());
+}

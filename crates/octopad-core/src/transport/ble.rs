@@ -1,0 +1,495 @@
+//! Bluetooth LE link. Runs its own single-thread tokio runtime (ADR 0004) and
+//! talks to the worker through channels, so nothing async leaks out.
+//!
+//! Directions (AGENTS.md): firmware `TX` (`…0002`) notifies pad → host,
+//! firmware `RX` (`…0003`) is written host → pad. The legacy Nordic UART
+//! fallback is the opposite pair.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use btleplug::api::{
+    Central, CharPropFlags, Characteristic, Manager as _, Peripheral as _, ScanFilter, WriteType,
+};
+use btleplug::platform::{Manager, Peripheral};
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use futures::StreamExt;
+use uuid::{Uuid, uuid};
+
+use crate::protocol::{parse_button_event, parse_hello};
+
+use super::framing::{LineFramer, encode_line};
+
+pub const SERVICE: Uuid = uuid!("6f63746f-7061-4430-8001-000000000001");
+pub const TX: Uuid = uuid!("6f63746f-7061-4430-8001-000000000002");
+pub const RX: Uuid = uuid!("6f63746f-7061-4430-8001-000000000003");
+pub const LEGACY_SERVICE: Uuid = uuid!("6e400001-b5a3-f393-e0a9-e50e24dcca9e");
+pub const LEGACY_WRITE: Uuid = uuid!("6e400002-b5a3-f393-e0a9-e50e24dcca9e");
+pub const LEGACY_NOTIFY: Uuid = uuid!("6e400003-b5a3-f393-e0a9-e50e24dcca9e");
+
+pub const DEFAULT_NAME: &str = "OctoPad";
+const SCAN_TIME: Duration = Duration::from_secs(10);
+const RECONNECT_START: Duration = Duration::from_secs(3);
+const RECONNECT_MAX: Duration = Duration::from_secs(15);
+
+/// True for an advertisement of the pad: its service UUID, or (adapters that
+/// hide UUIDs) the default name.
+pub fn is_pad(service_uuids: &[Uuid], name: Option<&str>) -> bool {
+    service_uuids
+        .iter()
+        .any(|uuid| *uuid == SERVICE || *uuid == LEGACY_SERVICE)
+        || name.is_some_and(|n| n.trim().eq_ignore_ascii_case(DEFAULT_NAME))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chars {
+    pub notify: Uuid,
+    pub write: Uuid,
+}
+
+/// Choose the characteristic pair from what the pad exposes.
+pub fn pick_chars(found: &[(Uuid, CharPropFlags)]) -> Option<Chars> {
+    let has = |uuid: Uuid, flag: CharPropFlags| {
+        found.iter().any(|(u, p)| *u == uuid && p.intersects(flag))
+    };
+    let write_flags = CharPropFlags::WRITE | CharPropFlags::WRITE_WITHOUT_RESPONSE;
+    if has(TX, CharPropFlags::NOTIFY | CharPropFlags::READ) && has(RX, write_flags) {
+        return Some(Chars {
+            notify: TX,
+            write: RX,
+        });
+    }
+    if has(LEGACY_NOTIFY, CharPropFlags::NOTIFY) && has(LEGACY_WRITE, write_flags) {
+        return Some(Chars {
+            notify: LEGACY_NOTIFY,
+            write: LEGACY_WRITE,
+        });
+    }
+    None
+}
+
+/// Notifications may arrive without a trailing newline; a pending fragment that
+/// already parses as a known line counts as complete.
+#[derive(Default)]
+pub struct NotifyAssembler {
+    framer: LineFramer,
+    pending: Vec<u8>,
+}
+
+impl NotifyAssembler {
+    pub fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        let mut out = Vec::new();
+        for &byte in bytes {
+            if byte == b'\n' {
+                self.framer.push(&self.pending);
+                self.framer.push(b"\n");
+                self.pending.clear();
+            } else if byte != 0 {
+                self.pending.push(byte);
+            }
+        }
+        while let Some(line) = self.framer.pop() {
+            out.push(line);
+        }
+        if !self.pending.is_empty() {
+            let text = String::from_utf8_lossy(&self.pending).trim().to_string();
+            if parse_button_event(&text).is_some() || parse_hello(&text).is_some() {
+                out.push(text);
+                self.pending.clear();
+            }
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BleEvent {
+    Connected {
+        name: String,
+        address: String,
+    },
+    Disconnected {
+        reason: String,
+    },
+    /// Output the pad cached before we connected (the `TX` read). Display only:
+    /// a stale press must never run.
+    Backlog(String),
+    /// A line the BLE thread wrote on its own (the initial `TIMING` and `INFO`).
+    Sent(String),
+    Line(String),
+}
+
+enum BleCommand {
+    Write(String),
+    Release,
+    Reconnect,
+    Stop,
+}
+
+/// Handle owned by the worker thread.
+pub struct BleHandle {
+    commands: tokio::sync::mpsc::UnboundedSender<BleCommand>,
+    events: Receiver<BleEvent>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl BleHandle {
+    /// `initial` is read on every (re)connect and written to the pad: the
+    /// `TIMING:` line first, then `INFO`.
+    pub fn spawn(initial: Arc<Mutex<Vec<String>>>) -> std::io::Result<Self> {
+        let (event_tx, events) = unbounded();
+        let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+        let thread = std::thread::Builder::new()
+            .name("octopad-ble".into())
+            .spawn(move || {
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                runtime.block_on(run(event_tx, command_rx, initial));
+            })?;
+        Ok(Self {
+            commands,
+            events,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn try_event(&self) -> Option<BleEvent> {
+        self.events.try_recv().ok()
+    }
+
+    pub fn write_line(&self, line: &str) -> bool {
+        encode_line(line).is_some()
+            && self
+                .commands
+                .send(BleCommand::Write(line.trim().into()))
+                .is_ok()
+    }
+
+    pub fn release(&self) {
+        let _ = self.commands.send(BleCommand::Release);
+    }
+
+    pub fn reconnect(&self) {
+        let _ = self.commands.send(BleCommand::Reconnect);
+    }
+}
+
+impl Drop for BleHandle {
+    fn drop(&mut self) {
+        let _ = self.commands.send(BleCommand::Stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+type CommandRx = tokio::sync::mpsc::UnboundedReceiver<BleCommand>;
+
+async fn run(events: Sender<BleEvent>, mut commands: CommandRx, initial: Arc<Mutex<Vec<String>>>) {
+    let mut delay = RECONNECT_START;
+    let mut released = false;
+    loop {
+        if released {
+            match commands.recv().await {
+                Some(BleCommand::Reconnect) => released = false,
+                Some(BleCommand::Stop) | None => return,
+                Some(_) => {}
+            }
+            continue;
+        }
+        match session(&events, &mut commands, &initial).await {
+            Ok(End::Stop) => return,
+            Ok(End::Release) => released = true,
+            Ok(End::Dropped) => {
+                delay = RECONNECT_START;
+                let _ = events.send(BleEvent::Disconnected {
+                    reason: "pad disconnected".into(),
+                });
+            }
+            Err(reason) => {
+                let _ = events.send(BleEvent::Disconnected { reason });
+            }
+        }
+        if released {
+            continue;
+        }
+        let sleep = tokio::time::sleep(delay);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                () = &mut sleep => break,
+                cmd = commands.recv() => match cmd {
+                    Some(BleCommand::Stop) | None => return,
+                    Some(BleCommand::Release) => { released = true; break; }
+                    Some(BleCommand::Reconnect) => break,
+                    Some(BleCommand::Write(_)) => {}
+                },
+            }
+        }
+        delay = (delay * 2).min(RECONNECT_MAX);
+    }
+}
+
+enum End {
+    Stop,
+    Release,
+    Dropped,
+}
+
+async fn session(
+    events: &Sender<BleEvent>,
+    commands: &mut CommandRx,
+    initial: &Arc<Mutex<Vec<String>>>,
+) -> Result<End, String> {
+    let manager = Manager::new()
+        .await
+        .map_err(|e| format!("bluetooth: {e}"))?;
+    let adapter = manager
+        .adapters()
+        .await
+        .map_err(|e| format!("bluetooth: {e}"))?
+        .into_iter()
+        .next()
+        .ok_or("no Bluetooth adapter")?;
+
+    // Scanning and the connect/discover dance can take a while; a stop or a
+    // release must not wait for them.
+    let setup = async {
+        let (peripheral, name) = find_pad(&adapter).await?;
+        // The link can drop while Windows reads the GATT table; btleplug then
+        // keeps services with no characteristics and never refills them. Start over.
+        let mut picked = None;
+        let mut all = std::collections::BTreeSet::new();
+        let mut last_error = String::from("connect: not connected");
+        for attempt in 0..6 {
+            if attempt > 0 {
+                let _ = peripheral.disconnect().await;
+                tokio::time::sleep(Duration::from_millis(700)).await;
+            }
+            if let Err(e) = peripheral.connect().await {
+                last_error = format!("connect: {e}");
+                continue;
+            }
+            if let Err(e) = peripheral.discover_services().await {
+                last_error = format!("services: {e}");
+                continue;
+            }
+            all = peripheral.characteristics();
+            let found: Vec<_> = all.iter().map(|c| (c.uuid, c.properties)).collect();
+            picked = pick_chars(&found);
+            if picked.is_some() {
+                break;
+            }
+            last_error = format!("BLE service missing ({} characteristics)", all.len());
+        }
+        let chars = picked.ok_or(last_error)?;
+        Ok::<_, String>((peripheral, name, chars, all))
+    };
+    let (peripheral, name, chars, all) = tokio::select! {
+        ready = setup => ready?,
+        end = wait_interrupt(commands) => return Ok(end),
+    };
+    let notify_char = by_uuid(&all, chars.notify).ok_or("BLE service missing")?;
+    let write_char = by_uuid(&all, chars.write).ok_or("BLE service missing")?;
+
+    let mut assembler = NotifyAssembler::default();
+    // Output cached on the pad from before we connected.
+    if notify_char.properties.contains(CharPropFlags::READ)
+        && let Ok(raw) = peripheral.read(&notify_char).await
+    {
+        for line in assembler.push(&raw) {
+            let _ = events.send(BleEvent::Backlog(line));
+        }
+        for line in assembler.push(b"\n") {
+            let _ = events.send(BleEvent::Backlog(line));
+        }
+    }
+    assembler = NotifyAssembler::default();
+
+    let mut stream = peripheral
+        .notifications()
+        .await
+        .map_err(|e| format!("notify: {e}"))?;
+    peripheral
+        .subscribe(&notify_char)
+        .await
+        .map_err(|e| format!("subscribe: {e}"))?;
+
+    let _ = events.send(BleEvent::Connected {
+        name,
+        address: peripheral.address().to_string(),
+    });
+
+    let lines = initial.lock().map(|l| l.clone()).unwrap_or_default();
+    for line in lines {
+        write(&peripheral, &write_char, &line).await;
+        let _ = events.send(BleEvent::Sent(line));
+    }
+
+    // The notification stream does not always end when the pad goes away.
+    let mut watchdog = tokio::time::interval(Duration::from_secs(1));
+    let end = loop {
+        tokio::select! {
+            _ = watchdog.tick() => {
+                if !peripheral.is_connected().await.unwrap_or(false) {
+                    break End::Dropped;
+                }
+            }
+            note = stream.next() => match note {
+                Some(note) if note.uuid == chars.notify => {
+                    for line in assembler.push(&note.value) {
+                        let _ = events.send(BleEvent::Line(line));
+                    }
+                }
+                Some(_) => {}
+                None => break End::Dropped,
+            },
+            cmd = commands.recv() => match cmd {
+                Some(BleCommand::Write(line)) => write(&peripheral, &write_char, &line).await,
+                Some(BleCommand::Release) => break End::Release,
+                Some(BleCommand::Stop) | None => break End::Stop,
+                Some(BleCommand::Reconnect) => {}
+            },
+        }
+    };
+    let _ = peripheral.disconnect().await;
+    Ok(end)
+}
+
+fn by_uuid(all: &std::collections::BTreeSet<Characteristic>, uuid: Uuid) -> Option<Characteristic> {
+    all.iter().find(|c| c.uuid == uuid).cloned()
+}
+
+async fn write(peripheral: &Peripheral, characteristic: &Characteristic, line: &str) {
+    let Some(bytes) = encode_line(line) else {
+        return;
+    };
+    let kind = if characteristic
+        .properties
+        .contains(CharPropFlags::WRITE_WITHOUT_RESPONSE)
+    {
+        WriteType::WithoutResponse
+    } else {
+        WriteType::WithResponse
+    };
+    let _ = peripheral.write(characteristic, &bytes, kind).await;
+}
+
+/// Resolves when the owner asks to stop or release; other commands are dropped
+/// while no link exists.
+async fn wait_interrupt(commands: &mut CommandRx) -> End {
+    loop {
+        match commands.recv().await {
+            Some(BleCommand::Stop) | None => return End::Stop,
+            Some(BleCommand::Release) => return End::Release,
+            Some(_) => {}
+        }
+    }
+}
+
+async fn find_pad(adapter: &btleplug::platform::Adapter) -> Result<(Peripheral, String), String> {
+    adapter
+        .start_scan(ScanFilter::default())
+        .await
+        .map_err(|e| format!("scan: {e}"))?;
+    let deadline = tokio::time::Instant::now() + SCAN_TIME;
+    let result = loop {
+        let mut hit = None;
+        for peripheral in adapter
+            .peripherals()
+            .await
+            .map_err(|e| format!("scan: {e}"))?
+        {
+            let Ok(Some(props)) = peripheral.properties().await else {
+                continue;
+            };
+            if is_pad(&props.services, props.local_name.as_deref()) {
+                let name = props.local_name.unwrap_or_else(|| DEFAULT_NAME.into());
+                hit = Some((peripheral, name));
+                break;
+            }
+        }
+        if let Some(found) = hit {
+            break Ok(found);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break Err("pad not found".to_string());
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    let _ = adapter.stop_scan().await;
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pad_is_found_by_either_service_or_by_name() {
+        assert!(is_pad(&[SERVICE], None));
+        assert!(is_pad(&[LEGACY_SERVICE], Some("whatever")));
+        assert!(is_pad(&[], Some(" octopad ")));
+        assert!(!is_pad(&[], Some("Headphones")));
+        assert!(!is_pad(&[], None));
+    }
+
+    #[test]
+    fn directions_follow_the_firmware_names() {
+        let ours = [
+            (TX, CharPropFlags::NOTIFY | CharPropFlags::READ),
+            (RX, CharPropFlags::WRITE_WITHOUT_RESPONSE),
+        ];
+        assert_eq!(
+            pick_chars(&ours),
+            Some(Chars {
+                notify: TX,
+                write: RX
+            })
+        );
+
+        let legacy = [
+            (LEGACY_WRITE, CharPropFlags::WRITE),
+            (LEGACY_NOTIFY, CharPropFlags::NOTIFY),
+        ];
+        assert_eq!(
+            pick_chars(&legacy),
+            Some(Chars {
+                notify: LEGACY_NOTIFY,
+                write: LEGACY_WRITE
+            })
+        );
+        // Reversed roles are not accepted.
+        let wrong = [(TX, CharPropFlags::WRITE), (RX, CharPropFlags::NOTIFY)];
+        assert_eq!(pick_chars(&wrong), None);
+        assert_eq!(pick_chars(&[]), None);
+    }
+
+    #[test]
+    fn notifications_split_on_newline_and_reassemble() {
+        let mut a = NotifyAssembler::default();
+        assert!(a.push(b"[DESKTOP] Button 2 -> DOU").is_empty());
+        assert_eq!(
+            a.push(
+                b"BLE
+"
+            ),
+            ["[DESKTOP] Button 2 -> DOUBLE"]
+        );
+        assert_eq!(
+            a.push(b"HELLO:OCTOPAD:Pad:v2.9.0\0"),
+            ["HELLO:OCTOPAD:Pad:v2.9.0"]
+        );
+    }
+
+    #[test]
+    fn newline_less_press_is_complete_when_it_parses() {
+        let mut a = NotifyAssembler::default();
+        assert_eq!(a.push(b"[HA] Button 1 -> HOLD"), ["[HA] Button 1 -> HOLD"]);
+        assert!(a.push(b"noise without meaning").is_empty());
+    }
+}

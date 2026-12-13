@@ -136,10 +136,12 @@ This is pure logic with no I/O, which is why the ported test set from
 
 ## Deliberate differences from the Python app
 
-- **BLE UUIDs follow the Nordic UART standard.** The Windows Python app swaps
-  TX/RX (`6e400002`/`6e400003`); Linux uses the correct NUS mapping. The Rust
-  core targets the firmware's NUS layout (`TX …0003` = pad → host,
-  `RX …0002` = host → pad) and will keep working on every platform.
+- **BLE characteristics are addressed by direction, not by nickname.** The
+  firmware calls its notify characteristic `TX` (`…0002`, pad → host) and its
+  write characteristic `RX` (`…0003`, host → pad); the legacy Nordic UART
+  fallback exposes the standard NUS pair instead (`6e400003` notify,
+  `6e400002` write). Both Python apps already do this, so the Rust transports
+  must as well — the names are the trap, not the UUIDs.
 - **The core is synchronous.** One worker thread, blocking channels, no async
   runtime yet. Transports in M1 add threads; if a transport needs async, it
   gets its own runtime inside its module, not in the UI.

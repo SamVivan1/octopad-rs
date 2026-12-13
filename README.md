@@ -10,8 +10,14 @@ crates/
   octopad-core/   device protocol, configuration, links, actions  (no UI)
   octopad-app/    GPUI window: header, sidebar, five pages         (no rules)
 docs/
+  plan.md               where the project is going, milestone by milestone
+  milestones/           task tables with IDs, status and acceptance criteria
   architecture.md       how the split works and why
+  protocol.md           the exact pad protocol over USB and Bluetooth
+  testing.md            what is tested, what needs hardware, checklists
   parity-checklist.md   feature-by-feature status against the Python app
+  decisions/            ADRs for the choices that are expensive to reverse
+AGENTS.md               commands, invariants and the task workflow
 ```
 
 ## Status
@@ -22,11 +28,15 @@ the Python behaviour (64 core tests), and the window renders it.
 | Milestone | Scope | State |
 |-----------|-------|-------|
 | M0 | core (config, protocol, links, presets, storage) + window shell | done |
-| M1 | USB serial and BLE transports, live pad state, firmware sync | next |
-| M2 | action execution: keyboard, media, audio, launch app, scripts | planned |
-| M3 | application discovery, profile import/export, tray | planned |
+| M1 | USB serial and BLE transports, live pad state, firmware sync | done |
+| M2 | action execution: keyboard, media, audio, launch app, scripts | next |
+| M3 | action editor, app discovery, profile import/export, tray | planned |
 | M4 | Home Assistant (entities, services, webhooks) | planned |
 | M5 | updates: signed feed, app update, OTA over USB and BLE | planned |
+| M6 | Linux: transports, actions, tray, packaging | planned |
+
+Task-level progress lives in [`docs/milestones/`](docs/milestones/); the
+user-facing truth is [`docs/parity-checklist.md`](docs/parity-checklist.md).
 
 Commands that belong to a later milestone answer with an `Unsupported` event
 instead of failing silently, so the window never claims work it did not do.

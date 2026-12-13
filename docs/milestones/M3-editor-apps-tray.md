@@ -1,0 +1,49 @@
+# M3 — Editor, apps, profiles, tray
+
+**Goal:** the app is usable without editing JSON: an action editor for every
+kind, an application picker, real import/export, a tray icon, and one window per
+machine.
+
+**Depends on:** M1 (console is live), M2 (final action kind list).
+**Blocks:** nothing, but M4's dialogs reuse the form patterns built here.
+
+## Tasks
+
+| ID | Status | Owner | Updated | Task | Done when |
+|----|--------|-------|---------|------|-----------|
+| M3-01 | todo | — | — | Label editing | the inspector label field writes through `SetLabel`, marks dirty, and the key card updates as you type |
+| M3-02 | todo | — | — | Action editor: per-trigger tabs | three tabs (Single/Double/Hold) list the slot's actions; add, remove, reorder, and edit kind + payload; every kind in M2 is selectable with the right fields |
+| M3-03 | todo | — | — | Action kind forms | shortcut (modifier toggles + key picker), text, media, system preset (grouped Audio/System/Media), launch app, audio output, script, delay, HA (disabled until M4), host switch |
+| M3-04 | todo | — | — | Application scanner | Start Menu (per-user + machine) `.lnk`/`.exe` scan, cached in `Snapshot::apps`, launch by id; refresh on demand |
+| M3-05 | todo | — | — | Application picker | a filterable list with the scanned apps; choosing one fills the launch action |
+| M3-06 | todo | — | — | Profile import | native open dialog (ADR `0006`), validate before applying, keep this machine's `hostSlot`, report the file and any problems |
+| M3-07 | todo | — | — | Profile export | native save dialog, writes the canonical JSON (same shape as Python), confirms the path |
+| M3-08 | todo | — | — | Console additions | command box with history, port picker, clear, pause auto-scroll, copy lines |
+| M3-09 | todo | — | — | Tray icon and menu | status icon (connected / checking / off), Show, Save, Input-link submenu, Presets submenu, Quit; closing the window hides to tray |
+| M3-10 | todo | — | — | Single instance | a second launch activates the running window and exits; implementation uses a named mutex + window message (Windows) behind a trait |
+| M3-11 | todo | — | — | Unsaved changes | quitting or resetting with a dirty profile asks first; the save button and prompt agree |
+| M3-12 | todo | — | — | Presets page polish | built-in + user presets with descriptions, apply/delete confirmation, "modified" marker |
+
+## Design notes
+
+- The window still owns **no** state: the editor writes `Command`s, the forms
+  render `snapshot.config`. Local-only state is allowed for widget mechanics
+  (which tab is open, draft text in a field) but never for configuration.
+- Dialogs are the only place where the app is allowed to touch the filesystem,
+  and only to pick a path. Reading and writing the profile stays in the core.
+- Tray support in GPUI is not built in. Two candidates: the `tray-icon` crate
+  (Windows + Linux backends) or a small Windows-only `Shell_NotifyIcon`
+  implementation. Decide before M3-09 and record it.
+- Linux file dialogs drag GTK in. If `rfd` is chosen, gate it per platform in
+  the ADR so M6 does not inherit a surprise.
+
+## Open questions carried in
+
+- File dialog choice (`rfd` vs hand-rolled) — ADR `0006`.
+- Tray implementation — ADR `0007`.
+
+## Log
+
+| Date | Task | Commit | What changed |
+|------|------|--------|--------------|
+| 2026-12-13 | — | — | Milestone written, no code started |

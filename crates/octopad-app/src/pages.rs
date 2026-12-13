@@ -852,6 +852,29 @@ impl OctoPadApp {
                     .child(
                         h_flex()
                             .gap_2()
+                            .child(muted_text(&p, "Pad host"))
+                            .child(div().flex_1())
+                            .child(div().text_sm().child(
+                                self.snapshot
+                                    .device
+                                    .active_host
+                                    .map_or_else(|| "—".to_string(), |host| format!("Host {host}")),
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(muted_text(&p, "Pad mode"))
+                            .child(div().flex_1())
+                            .child(match self.snapshot.device.app_attached {
+                                Some(true) => pill(&p, p.ok, "Controlled by this app"),
+                                Some(false) => pill(&p, p.warn, "Standalone (app not heard)"),
+                                None => pill(&p, p.muted, "Unknown"),
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
                             .child(muted_text(&p, "Standalone actions"))
                             .child(div().flex_1())
                             .child(match self.snapshot.pad_synced {

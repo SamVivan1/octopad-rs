@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::protocol::{ButtonEvent, TransportLink};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Direction {
@@ -39,6 +41,11 @@ pub enum Event {
     Unsupported { command: String },
     /// The current profile, serialised, for the UI to save wherever it likes.
     ProfileExported { text: String },
+    /// A physical press that passed link arbitration and must run once.
+    ButtonPressed {
+        link: TransportLink,
+        press: ButtonEvent,
+    },
     /// The user asked to quit (tray menu, window close).
     Quit,
 }

@@ -52,6 +52,57 @@ pub struct Hello {
     pub version: String,
 }
 
+/// The fields of an `INFO:` reply that the application cares about.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Info {
+    pub name: String,
+    pub version: String,
+    /// 1-based host slot.
+    pub host: Option<u8>,
+    pub proto: Option<u8>,
+    /// Whether the pad currently hears an application on any link (`app=1`).
+    pub app: Option<bool>,
+    /// `[debounce, click, hold]` in ms.
+    pub timing: Option<[u32; 3]>,
+}
+
+/// Parse `INFO:name=Pad,mode=DESKTOP,link=BLE,host=2,hosts=2,proto=2,app=1,…`.
+///
+/// The name is free text and may contain commas, so it runs up to `,mode=`.
+pub fn parse_info(line: &str) -> Option<Info> {
+    let line = line.trim();
+    let body = line.get(..5).filter(|p| p.eq_ignore_ascii_case("INFO:"))?;
+    let body = &line[body.len()..];
+    let rest = body.strip_prefix("name=")?;
+    let (name, rest) = match rest.find(",mode=") {
+        Some(at) => (&rest[..at], &rest[at + 1..]),
+        None => rest.split_once(',').unwrap_or((rest, "")),
+    };
+
+    let mut info = Info {
+        name: name.trim().to_string(),
+        ..Info::default()
+    };
+    let mut timing: [Option<u32>; 3] = [None; 3];
+    for pair in rest.split(',') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "host" => info.host = value.parse().ok(),
+            "proto" => info.proto = value.parse().ok(),
+            "app" => info.app = Some(value == "1"),
+            "debounce" => timing[0] = value.parse().ok(),
+            "click" => timing[1] = value.parse().ok(),
+            "hold" => timing[2] = value.parse().ok(),
+            "version" => info.version = value.trim_start_matches(['v', 'V']).to_string(),
+            _ => {}
+        }
+    }
+    Some(info)
+}
+
 /// Parse a single event line (USB serial or BLE).
 ///
 /// `[DESKTOP] Button 3 -> DOUBLE (LED Feedback Processed)` ->
@@ -149,6 +200,35 @@ pub fn timing_command(config: &Config) -> String {
     )
 }
 
+/// `TIMING:OK:<debounce>,<click>,<hold>` -> the values the pad now uses.
+pub fn parse_timing_reply(line: &str) -> Option<[u32; 3]> {
+    let line = line.trim();
+    let head = line
+        .get(..10)
+        .filter(|p| p.eq_ignore_ascii_case("TIMING:OK:"))?;
+    let mut values = line[head.len()..]
+        .split(',')
+        .map(|v| v.trim().parse::<u32>());
+    let reply = [
+        values.next()?.ok()?,
+        values.next()?.ok()?,
+        values.next()?.ok()?,
+    ];
+    values.next().is_none().then_some(reply)
+}
+
+/// True for a refusal: `TIMING:ERR`, `HOST:ERR`, `NAME:ERR:length`, `ACT:ERR`,
+/// `ERR:UNKNOWN`, ...
+pub fn is_error_reply(line: &str) -> bool {
+    let upper = line.trim().to_ascii_uppercase();
+    upper.starts_with("ERR:")
+        || [
+            "TIMING", "HOST", "NAME", "MODE", "LINK", "ACT", "ACTCLR", "ACTSAVE",
+        ]
+        .iter()
+        .any(|key| upper.starts_with(&format!("{key}:ERR")))
+}
+
 /// The firmware command that switches the pad to a host (protocol is 1-based).
 pub fn host_command(slot: u8) -> String {
     let slot = slot.min(1);
@@ -171,6 +251,58 @@ pub const PING: &str = "PING";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timing_replies_and_refusals() {
+        assert_eq!(
+            parse_timing_reply("TIMING:OK:25,250,450"),
+            Some([25, 250, 450])
+        );
+        assert_eq!(parse_timing_reply("TIMING:OK:25,250"), None);
+        assert_eq!(parse_timing_reply("TIMING:ERR"), None);
+        for line in [
+            "TIMING:ERR",
+            "HOST:ERR",
+            "NAME:ERR:length",
+            "ACT:ERR",
+            "ERR:UNKNOWN",
+        ] {
+            assert!(is_error_reply(line), "{line}");
+        }
+        for line in [
+            "TIMING:OK:1,2,3",
+            "HOST:OK:2",
+            "NAME:OK:x",
+            "[DESKTOP] Button 1 -> SINGLE",
+        ] {
+            assert!(!is_error_reply(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn parses_the_real_info_line() {
+        let info = parse_info(
+            "INFO:name=SamVivanPad,mode=DESKTOP,link=BLE,host=2,hosts=2,proto=2,app=1,hid=1,actions=0,debounce=25,click=250,hold=450,version=2.9.0",
+        )
+        .unwrap();
+        assert_eq!(info.name, "SamVivanPad");
+        assert_eq!(info.version, "2.9.0");
+        assert_eq!(
+            (info.host, info.proto, info.app),
+            (Some(2), Some(2), Some(true))
+        );
+    }
+
+    #[test]
+    fn info_name_may_contain_commas_and_foreign_lines_are_not_info() {
+        let info = parse_info("INFO:name=A,B pad,mode=HA,host=1,app=0,version=v2.8.0").unwrap();
+        assert_eq!(info.name, "A,B pad");
+        assert_eq!(info.host, Some(1));
+        assert_eq!(info.app, Some(false));
+        assert_eq!(info.version, "2.8.0");
+        assert_eq!(parse_info("HELLO:OCTOPAD:x:v1"), None);
+        assert_eq!(parse_info("INFO:something else"), None);
+    }
 
     #[test]
     fn parses_a_desktop_double_click() {

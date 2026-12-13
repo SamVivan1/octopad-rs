@@ -39,7 +39,7 @@ Status: **done** = ported and covered by a test or visible in the window ·
 | Inspector with three trigger sections | done | `inspector`, `trigger_section` |
 | Save button reflects the dirty flag | done | header |
 | Status pills: USB, Bluetooth, input link | done | `pills` |
-| Console scrollback | partial | shows what the core emits; no command box, no port picker |
+| Console scrollback | partial | shows every line both ways with its link (M1-09); no command box, no port picker |
 | Collapsible sidebar | done | menu button |
 | Toast / failure banner | done | `message_bar` |
 | Tray icon and menu | planned | M3 |
@@ -49,16 +49,16 @@ Status: **done** = ported and covered by a test or visible in the window ·
 
 | Behaviour | Status | Notes |
 |-----------|--------|-------|
-| Port discovery and hot plug | planned | M1 (`serialport`) |
-| Pad identification before talking to it | planned | M1 (serial + `WHO`/`INFO`) |
-| BLE via Nordic UART | planned | M1 (`btleplug`, NUS UUIDs) |
-| Remembered pad serial | planned | M1 (uses `pad_usb_serial`) |
-| Link arbitration and duplicate suppression | done | `LinkManager` + ported tests |
-| Release / reconnect USB | partial | commands exist, transport lands in M1 |
+| Port discovery and hot plug | partial | candidate filter + miss rule tested (M1-01); hot plug and release verified on a real pad (M1-03); physical unplug still on the checklist |
+| Pad identification before talking to it | done | `WHO`/`HELLO` gate (M1-01), foreign `HELLO` rejected, name/version/host/proto/app from `INFO` (M1-05); verified on a real pad |
+| BLE via Nordic UART | partial | connect, notify, write verified on a real pad (M1-04); presses and command replies wired in M1-06/07 |
+| Remembered pad serial | done | `remember_pad` writes `pad_usb_serial` on identification (M1-03); BLE-only `+2` mapping not ported yet |
+| Link arbitration and duplicate suppression | done | `LinkManager` + ported tests; wired to real presses and verified on a pad (M1-06) |
+| Release / reconnect USB | done | `ReleaseUsb`/`ReconnectUsb`/`Quit` close or reopen the port; verified on a real pad (M1-03) |
 | Presses from the pad update mode/LED state | planned | M2 |
-| Switch host over the link | planned | M1 (`HOST:x`) |
-| Rename the device over the link | planned | M1 (`NAME:`) |
-| Sync the action table to the pad | partial | payload builder done (`firmware::sync_payload`); sending is M1 |
+| Switch host over the link | done | `SwitchHost` writes `HOST:n`, `HOST:OK` updates the snapshot (M1-07) |
+| Rename the device over the link | done | `RenameDevice` writes `NAME:`, `NAME:OK` updates the snapshot (M1-07) |
+| Sync the action table to the pad | done | paced `ACTCLR` + 48 `ACT2` + `ACTSAVE`, waits for `ACTSAVED`, aborts on `ACT:ERR` (M1-08) |
 
 ## Actions (what a press does)
 

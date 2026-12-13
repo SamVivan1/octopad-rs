@@ -1,0 +1,76 @@
+# M2 — Actions
+
+**Goal:** pressing a key does the same thing as in the Windows Python app — all
+13 action kinds, the same refusals, the same messages.
+
+**Depends on:** M1 (presses and command writes). **Blocks:** M3's action editor
+(the list of kinds must be final) and part of M4 (HA actions dispatch through
+the same executor).
+
+## Tasks
+
+| ID | Status | Owner | Updated | Task | Done when |
+|----|--------|-------|---------|------|-----------|
+| M2-01 | done | claude | 2026-12-14 | Action executor and dispatcher | `execute_action` mirrors `platform_actions.py`: `mode_toggle`, `host_switch`, `delay`, `shortcut`, `text`, `media`, `audio_output`, `launch_app`, `system_action`, `bash_script`, `ha_webhook`, `home_assistant`/`ha_service`; unknown kinds return a failure naming the kind |
+| M2-02 | done | claude | 2026-12-14 | Shortcut and text injection | `SendInput` with modifiers, extended-key flags, Unicode (surrogate pairs, non-ASCII), and the Python VK table; unit-test the mapping, hardware-test the typing |
+| M2-03 | done | claude | 2026-12-14 | Media keys and speaker volume | media play/pause/next/prev; volume ±5 %; output mute toggle via Core Audio; verified against the same machine as the Python app |
+| M2-04 | todo | — | — | Microphone mute | capture-endpoint mute toggle through Core Audio; same result as `mic_toggle_mute` in the Python app |
+| M2-05 | todo | — | — | System actions | lock, open terminal, area screenshot; Windows-specific HID codes 15/16 used for the pad's standalone table |
+| M2-06 | todo | — | — | Launch an application | launch by `.lnk`/`.exe` path and by name via the shell; a failed launch reports why |
+| M2-07 | todo | — | — | Audio output selection | list output devices and switch the default (policy-config COM); `audio_output` action uses the stored id, falls back to the default |
+| M2-08 | todo | — | — | Scripts, delay and sequences | `bash_script` dispatched in the background; `delay` clamped 0–600 s; a trigger's action list runs in order and stops reporting after the first failure |
+| M2-09 | todo | — | — | Mode toggle and host switch from a press | `mode_toggle` explains the firmware owns the layer; `host_switch` sends `HOST:<n>`/`HOST:NEXT` and reports the pad's reply |
+| M2-10 | todo | — | — | Press end-to-end | a real press runs exactly one sequence on exactly one link, with a console line per step, and a failure banner when a step fails |
+
+## Design notes
+
+### Platform seam
+
+The executor is a trait so M6 can implement Linux without touching dispatch:
+
+```rust
+pub trait SystemActions: Send {
+    fn shortcut(&mut self, mods: &[String], key: &str) -> ActionResult;
+    fn text(&mut self, text: &str) -> ActionResult;
+    fn media(&mut self, key: &str) -> ActionResult;
+    fn volume(&mut self, delta: f32) -> ActionResult;
+    fn toggle_mute(&mut self) -> ActionResult;
+    fn toggle_mic(&mut self) -> ActionResult;
+    fn lock_screen(&mut self) -> ActionResult;
+    fn open_terminal(&mut self) -> ActionResult;
+    fn screenshot(&mut self) -> ActionResult;
+    fn launch(&mut self, target: &str) -> ActionResult;
+    fn switch_output(&mut self, device_id: &str) -> ActionResult;
+    fn outputs(&mut self) -> Vec<AudioOutput>;
+    fn script(&mut self, script: &str) -> ActionResult;
+}
+```
+
+`ActionResult { ok: bool, message: String }`. Dispatch, sequences and messages
+are platform-neutral and fully testable; only the trait implementation needs
+Windows.
+
+### New dependencies (decide in `docs/decisions/0006`)
+
+- `windows` crate for `SendInput`, Core Audio and `IPolicyConfig` (feature-gated
+  to Windows targets).
+- Nothing async: actions run on the worker thread; a script is spawned, not
+  awaited.
+
+### Sequence semantics (match Python)
+
+- Actions within a trigger run in order; a `delay` blocks the worker briefly —
+  acceptable because presses only arrive from the pad.
+- The first failing action is reported; later actions still run (Python's
+  `_run_actions` behaviour) unless the sequence says otherwise.
+- Messages are user-facing and match the Python wording closely enough that the
+  docs do not conflict.
+
+## Log
+
+| Date | Task | Commit | What changed |
+|------|------|--------|--------------|
+| 2026-12-13 | — | — | Milestone written, no code started |
+| 2026-12-14 | M2-01 | — | `actions::Executor` dispatches all 13 kinds like `execute_action`; `SystemActions` (OS), `PadControl` (pad) and `HomeAssistant` (M4) are traits, so dispatch is tested without Windows; `UnsupportedPlatform` and `HomeAssistantNotReady` fail by saying so. Corrections to the plan: `audio_output` cycles the action's `sinks` list from the current default (Python behaviour), not one stored id; the `windows`-crate ADR will be 0011 (0006 is file dialogs). 13 unit tests
+| 2026-12-14 | M2-02 | — | `platform/keys.rs` maps key names to VK codes and builds event sequences (modifiers down/up reversed, extended-key flag, `\n`→Enter, `\t`→Tab, UTF-16 surrogate pairs); `platform/win.rs` `WindowsSystem` sends them in one `SendInput` call and reports a short send (e.g. elevated window). Hardware tests (ignored) use a low-level hook that swallows injected keys: shortcut order, Unicode + surrogates + Enter, media key all verified. ADR 0011. Other `SystemActions` still fail with "not available" until M2-03+ |
+| 2026-12-14 | M2-03 | — | Media keys came with M2-02. Speaker volume ±5 % (clamped, "Volume N%") and mute toggle ("Speaker muted/unmuted") use Core Audio `IAudioEndpointVolume` on the default render device; if Core Audio is unusable they fall back to the VOL/MUTE media keys like Python. Hardware test (ignored) changed volume and mute on this machine and restored both. Extra `windows` features: Com, Variant, Media_Audio(+Endpoints) |

@@ -24,6 +24,13 @@ pub struct DeviceState {
     pub firmware_version: Option<String>,
     /// Host the pad reports it is on (1-based), when known.
     pub active_host: Option<u8>,
+    /// Protocol revision from `INFO` (`proto=`).
+    pub protocol_version: Option<u8>,
+    /// True while the pad hears the application on some link (`app=1`);
+    /// false means it is running its own action table.
+    pub app_attached: Option<bool>,
+    /// `[debounce, click, hold]` in ms, as the pad confirmed them (`TIMING:OK`).
+    pub timing: Option<[u32; 3]>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -104,6 +104,8 @@ impl OctoPadApp {
                     // console so the data is not lost.
                     self.console.push((Direction::Info, text));
                 }
+                // Running the press is the action engine's job (M2).
+                Event::ButtonPressed { .. } => {}
                 Event::Quit => {
                     cx.quit();
                 }

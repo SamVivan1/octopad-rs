@@ -1,0 +1,39 @@
+# M4 — Home Assistant
+
+**Goal:** buttons can drive Home Assistant: credentials, connection status, the
+entity list (cached), service calls and webhooks — same behaviour as
+`windows-app/home_assistant.py`.
+
+**Depends on:** M1 (status must be live), M2 (dispatch). **Blocks:** nothing.
+
+## Tasks
+
+| ID | Status | Owner | Updated | Task | Done when |
+|----|--------|-------|---------|------|-----------|
+| M4-01 | todo | — | — | HA client core | blocking HTTP client behind the existing worker; `GET /api/` tests a connection; errors classified (auth, unreachable, timeout) with the Python messages |
+| M4-02 | todo | — | — | Credentials storage | read/write `ha_config.json` with the same keys and owner-only permissions on Unix; never log the token |
+| M4-03 | todo | — | — | Entity list and cache | fetch `/api/states`, decorate with domain/friendly name/services/icon/default service, cache to disk with a timestamp, refresh on demand and at startup |
+| M4-04 | todo | — | — | Service calls | `POST /api/services/<domain>/<service>` with entity and data; domain inferred from the entity id when absent |
+| M4-05 | todo | — | — | Webhooks | `POST` the configured URL with the JSON payload; 4 s timeout as in Python |
+| M4-06 | todo | — | — | Settings: Home Assistant group | URL + token fields, Test button, status row, entity count, "reload entities" |
+| M4-07 | todo | — | — | Entity picker for actions | filter by domain/name in the action editor; choosing one fills domain, service and entity |
+| M4-08 | todo | — | — | Dispatch integration | `home_assistant`/`ha_service`/`ha_webhook` run through M2's executor with real results and messages |
+| M4-09 | todo | — | — | Status in the header | HA pill green/amber/red with the same meaning as the Python app, and the tray menu entry |
+
+## Design notes
+
+- The Python client uses `urllib` with a 4 s timeout. Match the timeouts; they
+  are part of the perceived behaviour.
+- Token handling: keep it in `ha_config.json` only; never in `config.json`, never
+  in the console, never in a panic message.
+- Entity cache shape must stay compatible (`{saved_at, url, entities: [...]}`) so
+  the Python app can keep using the same file when the user switches back.
+- No async runtime: HTTP calls block the worker. A slow HA must not freeze the
+  window, because the window never waits on the core — but it does delay
+  presses; note this and consider a bounded timeout budget.
+
+## Log
+
+| Date | Task | Commit | What changed |
+|------|------|--------|--------------|
+| 2026-12-13 | — | — | Milestone written, no code started |
