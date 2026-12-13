@@ -1,5 +1,5 @@
-//! Windows: `SendInput` for shortcuts, text and media keys. The other actions
-//! land in later M2 tasks and fail by saying so until then.
+//! Windows implementation of [`SystemActions`]: `SendInput`, Core Audio,
+//! `IPolicyConfig`, the shell and `cmd.exe`.
 
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ use windows::core::{GUID, HSTRING, IUnknown, Interface, PCWSTR, w};
 
 use super::keys::{self, KeyEvent};
 use super::{mute_message, volume_message, volume_target};
-use crate::actions::{ActionResult, AudioOutput, SystemActions, UnsupportedPlatform};
+use crate::actions::{ActionResult, AudioOutput, SystemActions};
 
 /// Endpoint volume of the default speakers; `None` when Core Audio is unusable.
 fn endpoint_volume(flow: EDataFlow) -> Option<IAudioEndpointVolume> {
@@ -159,15 +159,11 @@ fn list_outputs() -> Option<Vec<AudioOutput>> {
     }
 }
 
-pub struct WindowsSystem {
-    rest: UnsupportedPlatform,
-}
+pub struct WindowsSystem;
 
 impl WindowsSystem {
     pub fn new() -> Self {
-        Self {
-            rest: UnsupportedPlatform,
-        }
+        Self
     }
 }
 
@@ -379,7 +375,49 @@ impl SystemActions for WindowsSystem {
         list_outputs().unwrap_or_default()
     }
     fn script(&mut self, script: &str) -> ActionResult {
-        self.rest.script(script)
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // `raw_arg` hands the text to cmd.exe untouched, so quotes inside the
+        // script keep their meaning (Python used `shell=True`).
+        match Command::new("cmd")
+            .arg("/C")
+            .raw_arg(script)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+        {
+            Ok(mut child) => {
+                // Reap the child without blocking the caller.
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                ActionResult::ok("Script dispatched in background")
+            }
+            Err(err) => ActionResult::fail(format!("Action execution error: {err}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod script_tests {
+    use super::*;
+
+    #[test]
+    fn a_script_runs_in_the_background_with_its_quotes_intact() {
+        let out = std::env::temp_dir().join(format!("octopad-script-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let script = format!("echo \"two words\" > \"{}\"", out.display());
+        let result = WindowsSystem::new().script(&script);
+        assert_eq!(result, ActionResult::ok("Script dispatched in background"));
+        let mut text = String::new();
+        for _ in 0..50 {
+            if let Ok(read) = std::fs::read_to_string(&out) {
+                text = read;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = std::fs::remove_file(&out);
+        assert!(text.contains("\"two words\""), "got {text:?}");
     }
 }
 

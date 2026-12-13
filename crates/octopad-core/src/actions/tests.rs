@@ -350,3 +350,57 @@ fn the_platform_stub_never_pretends() {
     assert!(result.message.contains("not available"));
     assert!(stub.outputs().is_empty());
 }
+
+#[test]
+fn a_sequence_runs_in_order_skips_none_and_stops_at_the_first_failure() {
+    let mut system = Fake::default();
+    let mut pad = Pad::default();
+    let slept = RefCell::new(Vec::new());
+    let sleep = |d: Duration| slept.borrow_mut().push(d);
+    let actions = [
+        Action::new("shortcut").with("key", "A"),
+        Action::none(),
+        Action::new("delay").with("seconds", 2),
+        Action::new("teleport"),
+        Action::new("text").with("text", "never"),
+    ];
+    let mut seen = Vec::new();
+    let steps = Executor {
+        system: &mut system,
+        pad: &mut pad,
+        home_assistant: &mut HomeAssistantNotReady,
+        sleep: &sleep,
+    }
+    .run_sequence(&actions, &mut |step| seen.push(step.kind.clone()));
+    assert_eq!(
+        seen,
+        ["shortcut", "delay", "teleport"],
+        "reported as each finishes"
+    );
+    assert_eq!(steps.len(), 3);
+    assert!(steps[0].result.ok && steps[1].result.ok && !steps[2].result.ok);
+    assert_eq!(
+        system.calls,
+        ["shortcut +A"],
+        "the text after the failure never ran"
+    );
+    assert_eq!(slept.into_inner(), [Duration::from_secs(2)]);
+}
+
+#[test]
+fn an_empty_or_all_none_sequence_does_nothing() {
+    let mut system = Fake::default();
+    let mut pad = Pad::default();
+    let sleep = |_: Duration| {};
+    let mut exec = Executor {
+        system: &mut system,
+        pad: &mut pad,
+        home_assistant: &mut HomeAssistantNotReady,
+        sleep: &sleep,
+    };
+    assert!(exec.run_sequence(&[], &mut |_| {}).is_empty());
+    assert!(
+        exec.run_sequence(&[Action::none(), Action::new("none")], &mut |_| {})
+            .is_empty()
+    );
+}

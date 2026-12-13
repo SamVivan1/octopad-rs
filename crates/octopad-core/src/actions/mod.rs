@@ -294,6 +294,39 @@ impl Executor<'_> {
     }
 }
 
+/// One step of a trigger's action list, as reported to the console.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepReport {
+    pub kind: String,
+    pub result: ActionResult,
+}
+
+impl Executor<'_> {
+    /// Run a trigger's actions in order. `none` slots are skipped; after the
+    /// first failure the rest is not run (same as the Python daemon). Each
+    /// executed step is passed to `report` as it finishes.
+    pub fn run_sequence(
+        &mut self,
+        actions: &[Action],
+        report: &mut dyn FnMut(&StepReport),
+    ) -> Vec<StepReport> {
+        let mut done = Vec::new();
+        for action in actions.iter().filter(|action| !action.is_none()) {
+            let step = StepReport {
+                kind: action.kind.clone(),
+                result: self.execute(action),
+            };
+            report(&step);
+            let failed = !step.result.ok;
+            done.push(step);
+            if failed {
+                break;
+            }
+        }
+        done
+    }
+}
+
 /// The platform until a real one is wired: every call fails by saying so.
 pub struct UnsupportedPlatform;
 
