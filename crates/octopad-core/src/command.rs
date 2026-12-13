@@ -1,0 +1,183 @@
+//! Everything a user interface may ask the core to do.
+//!
+//! The enum is the whole contract: a UI never touches the configuration, the
+//! transports or the filesystem directly. Adding a framework (or another
+//! language over FFI) means translating these commands and rendering
+//! [`crate::Snapshot`], nothing else.
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::{Action, InputLinkPolicy, Trigger};
+use crate::protocol::TransportLink;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TimingField {
+    DebounceMs,
+    ClickTimeoutMs,
+    HoldTimeoutMs,
+}
+
+impl TimingField {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DebounceMs => "debounceMs",
+            Self::ClickTimeoutMs => "clickTimeoutMs",
+            Self::HoldTimeoutMs => "holdTimeoutMs",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "camelCase")]
+pub enum Command {
+    // ---- editing ---------------------------------------------------------
+    SetMode {
+        index: u8,
+    },
+    SelectButton {
+        index: u8,
+    },
+    SetLabel {
+        text: String,
+    },
+    SetAction {
+        trigger: Trigger,
+        index: usize,
+        action: Action,
+    },
+    AddAction {
+        trigger: Trigger,
+        #[serde(default)]
+        action: Option<Action>,
+    },
+    RemoveAction {
+        trigger: Trigger,
+        index: usize,
+    },
+    MoveAction {
+        trigger: Trigger,
+        index: usize,
+        delta: i32,
+    },
+    SetTiming {
+        field: TimingField,
+        value: u32,
+    },
+    Save,
+    ResetToDefault,
+
+    // ---- presets and profiles -------------------------------------------
+    ApplyBuiltInPreset {
+        id: String,
+    },
+    SavePreset {
+        name: String,
+        #[serde(default)]
+        overwrite: bool,
+    },
+    ApplyUserPreset {
+        name: String,
+    },
+    DeleteUserPreset {
+        name: String,
+    },
+    ImportProfile {
+        /// Raw JSON text as picked by the user.
+        text: String,
+    },
+    ExportProfile,
+
+    // ---- links and device ------------------------------------------------
+    SetInputLink {
+        policy: InputLinkPolicy,
+    },
+    SetLinkConnected {
+        link: TransportLink,
+        connected: bool,
+    },
+    SetHostSlot {
+        slot: u8,
+    },
+    SwitchHost {
+        slot: u8,
+    },
+    SendCommand {
+        /// The exact line to write, e.g. `WHO` or `TIMING:25,250,450`.
+        line: String,
+    },
+    RenameDevice {
+        name: String,
+    },
+    ReleaseUsb,
+    ReconnectUsb,
+    SyncFirmwareActions,
+
+    // ---- Home Assistant --------------------------------------------------
+    SetHaCredentials {
+        url: String,
+        token: String,
+    },
+    TestHaConnection,
+    ReloadEntities {
+        force: bool,
+    },
+    CallHaService {
+        action: Action,
+    },
+
+    // ---- applications ----------------------------------------------------
+    RescanApps,
+
+    // ---- updates ---------------------------------------------------------
+    CheckUpdates,
+    InstallAppUpdate,
+    InstallFirmware,
+    CancelUpdate,
+
+    // ---- lifecycle -------------------------------------------------------
+    Quit,
+}
+
+impl Command {
+    /// A stable name for logging, without the payload.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::SetMode { .. } => "setMode",
+            Self::SelectButton { .. } => "selectButton",
+            Self::SetLabel { .. } => "setLabel",
+            Self::SetAction { .. } => "setAction",
+            Self::AddAction { .. } => "addAction",
+            Self::RemoveAction { .. } => "removeAction",
+            Self::MoveAction { .. } => "moveAction",
+            Self::SetTiming { .. } => "setTiming",
+            Self::Save => "save",
+            Self::ResetToDefault => "resetToDefault",
+            Self::ApplyBuiltInPreset { .. } => "applyBuiltInPreset",
+            Self::SavePreset { .. } => "savePreset",
+            Self::ApplyUserPreset { .. } => "applyUserPreset",
+            Self::DeleteUserPreset { .. } => "deleteUserPreset",
+            Self::ImportProfile { .. } => "importProfile",
+            Self::ExportProfile => "exportProfile",
+            Self::SetInputLink { .. } => "setInputLink",
+            Self::SetLinkConnected { .. } => "setLinkConnected",
+            Self::SetHostSlot { .. } => "setHostSlot",
+            Self::SwitchHost { .. } => "switchHost",
+            Self::SendCommand { .. } => "sendCommand",
+            Self::RenameDevice { .. } => "renameDevice",
+            Self::ReleaseUsb => "releaseUsb",
+            Self::ReconnectUsb => "reconnectUsb",
+            Self::SyncFirmwareActions => "syncFirmwareActions",
+            Self::SetHaCredentials { .. } => "setHaCredentials",
+            Self::TestHaConnection => "testHaConnection",
+            Self::ReloadEntities { .. } => "reloadEntities",
+            Self::CallHaService { .. } => "callHaService",
+            Self::RescanApps => "rescanApps",
+            Self::CheckUpdates => "checkUpdates",
+            Self::InstallAppUpdate => "installAppUpdate",
+            Self::InstallFirmware => "installFirmware",
+            Self::CancelUpdate => "cancelUpdate",
+            Self::Quit => "quit",
+        }
+    }
+}

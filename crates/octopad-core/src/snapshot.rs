@@ -1,0 +1,122 @@
+//! The full state a user interface renders.
+//!
+//! A snapshot is cheap to clone (it is handed out behind an `Arc`), immutable,
+//! and serialisable, so the same shape can drive a Rust window, a JSON-RPC
+//! bridge, or a test that asserts what the user would see.
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::{Button, Config};
+use crate::link::LinkStatus;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransportState {
+    pub connected: bool,
+    /// Port name, BLE device name or the reason it is not connected.
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceState {
+    pub name: Option<String>,
+    pub firmware_version: Option<String>,
+    /// Host the pad reports it is on (1-based), when known.
+    pub active_host: Option<u8>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HaState {
+    pub configured: bool,
+    pub connected: bool,
+    pub message: String,
+    /// "live", "cache" or "empty".
+    pub entity_source: String,
+    pub entity_count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateState {
+    /// "idle", "checking", "downloading", "installing", "done", "failed".
+    pub phase: String,
+    pub message: String,
+    pub progress: f32,
+    pub app_version: Option<String>,
+    pub firmware_version: Option<String>,
+    pub notes_url: Option<String>,
+}
+
+impl Default for UpdateState {
+    fn default() -> Self {
+        Self {
+            phase: "idle".into(),
+            message: String::new(),
+            progress: 0.0,
+            app_version: None,
+            firmware_version: None,
+            notes_url: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppEntry {
+    pub name: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    /// Increases every time anything below changes.
+    pub version: u64,
+    pub app_version: String,
+    pub config: Config,
+    /// 0 = Desktop, 1 = Home Assistant.
+    pub mode_index: u8,
+    pub selected_button: u8,
+    /// The button being edited (copy of `config` at that position).
+    pub active_button: Button,
+    pub dirty: bool,
+    pub active_preset: Option<String>,
+    pub user_presets: Vec<String>,
+    pub links: LinkStatus,
+    pub serial: TransportState,
+    pub ble: TransportState,
+    pub device: DeviceState,
+    /// `Some(true)` once the action table is on the pad.
+    pub pad_synced: Option<bool>,
+    pub apps: Vec<AppEntry>,
+    pub ha: HaState,
+    pub updates: UpdateState,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        let config = Config::default();
+        let active_button = config.button(0, 0).cloned().unwrap_or_default();
+        Self {
+            version: 0,
+            app_version: String::new(),
+            config,
+            mode_index: 0,
+            selected_button: 0,
+            active_button,
+            dirty: false,
+            active_preset: None,
+            user_presets: Vec::new(),
+            links: LinkStatus::default(),
+            serial: TransportState::default(),
+            ble: TransportState::default(),
+            device: DeviceState::default(),
+            pad_synced: None,
+            apps: Vec::new(),
+            ha: HaState::default(),
+            updates: UpdateState::default(),
+        }
+    }
+}

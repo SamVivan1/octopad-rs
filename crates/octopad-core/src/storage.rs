@@ -1,0 +1,275 @@
+//! Where the shared data lives on disk.
+//!
+//! The Rust application deliberately uses the same folder as the Python ones
+//! (`%APPDATA%\OctoPad`), so a user can move between them without losing
+//! settings, presets or the remembered pad serial number.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::config::{Config, normalize_value};
+use crate::error::CoreError;
+
+#[derive(Clone, Debug)]
+pub struct CorePaths {
+    /// `%APPDATA%\OctoPad` (or the platform equivalent).
+    pub data_dir: PathBuf,
+}
+
+impl CorePaths {
+    /// The shared application data folder.
+    pub fn shared() -> Self {
+        let base = std::env::var_os("APPDATA")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self {
+            data_dir: base.join("OctoPad"),
+        }
+    }
+
+    /// A data folder of your own, used by tests and portable installs.
+    pub fn at(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            data_dir: dir.into(),
+        }
+    }
+
+    pub fn config_file(&self) -> PathBuf {
+        self.data_dir.join("config.json")
+    }
+
+    pub fn preset_dir(&self) -> PathBuf {
+        self.data_dir.join("presets")
+    }
+
+    pub fn pad_id_file(&self) -> PathBuf {
+        self.data_dir.join("pad_usb_serial")
+    }
+
+    pub fn ha_config_file(&self) -> PathBuf {
+        self.data_dir.join("ha_config.json")
+    }
+
+    pub fn update_state_file(&self) -> PathBuf {
+        self.data_dir.join("update.json")
+    }
+}
+
+/// Read the configuration, applying the defaults for anything missing.
+///
+/// A broken file is never fatal: the caller gets the factory configuration and
+/// the problem is reported through [`Loaded::problems`].
+pub fn load_config(paths: &CorePaths) -> Loaded {
+    let path = paths.config_file();
+    let mut problems = Vec::new();
+
+    let stored = match fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                problems.push(format!("could not read {}: {error}", path.display()));
+                None
+            }
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => {
+            problems.push(format!("could not read {}: {error}", path.display()));
+            None
+        }
+    };
+
+    let value = match stored {
+        Some(serde_json::Value::Object(_)) => normalize_value(stored.unwrap()),
+        Some(_) => {
+            problems.push("stored config is not a JSON object; using defaults".into());
+            normalize_value(serde_json::Value::Null)
+        }
+        None => normalize_value(serde_json::Value::Null),
+    };
+
+    Loaded {
+        config: Config::from_value(&value).unwrap_or_default(),
+        problems,
+    }
+}
+
+pub struct Loaded {
+    pub config: Config,
+    pub problems: Vec<String>,
+}
+
+/// Write the configuration atomically (temporary file + rename).
+pub fn save_config(paths: &CorePaths, config: &Config) -> Result<(), CoreError> {
+    write_json(&paths.config_file(), &config.to_value())
+}
+
+pub fn save_preset(
+    paths: &CorePaths,
+    name: &str,
+    data: &serde_json::Value,
+) -> Result<(), CoreError> {
+    fs::create_dir_all(paths.preset_dir())
+        .map_err(|error| CoreError::io(paths.preset_dir(), error))?;
+    write_json(&preset_file(paths, name), data)
+}
+
+pub fn load_preset(paths: &CorePaths, name: &str) -> Option<serde_json::Value> {
+    let text = fs::read_to_string(preset_file(paths, name)).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value.is_object().then_some(value)
+}
+
+pub fn delete_preset(paths: &CorePaths, name: &str) -> bool {
+    fs::remove_file(preset_file(paths, name)).is_ok()
+}
+
+/// Names of the saved user presets, alphabetical.
+pub fn list_presets(paths: &CorePaths) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(paths.preset_dir()) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            (path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+                .then(|| {
+                    path.file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .map(str::to_owned)
+                })
+                .flatten()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+pub fn preset_file(paths: &CorePaths, name: &str) -> PathBuf {
+    paths
+        .preset_dir()
+        .join(format!("{}.json", preset_slug(name)))
+}
+
+/// Same slug rules as the Python app: lowercase, keep alphanumerics and
+/// ` _-`, everything else becomes `-`, runs collapse, edges trimmed.
+pub fn preset_slug(name: &str) -> String {
+    let mut cleaned = String::with_capacity(name.len());
+    for ch in name.trim().to_lowercase().chars() {
+        if ch.is_alphanumeric() || ch == ' ' || ch == '_' || ch == '-' {
+            cleaned.push(ch);
+        } else {
+            cleaned.push('-');
+        }
+    }
+
+    let mut slug = String::with_capacity(cleaned.len());
+    let mut in_run = false;
+    for ch in cleaned.chars() {
+        if ch == '-' || ch == '_' || ch == ' ' {
+            if !in_run {
+                slug.push('-');
+                in_run = true;
+            }
+        } else {
+            slug.push(ch);
+            in_run = false;
+        }
+    }
+
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+        "preset".into()
+    } else {
+        slug
+    }
+}
+
+fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), CoreError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| CoreError::io(parent.to_path_buf(), error))?;
+    }
+    let text =
+        serde_json::to_string_pretty(value).map_err(|error| CoreError::Json(error.to_string()))?;
+    let temporary = path.with_extension("json.tmp");
+    fs::write(&temporary, text).map_err(|error| CoreError::io(temporary.clone(), error))?;
+    match fs::rename(&temporary, path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            // Windows refuses to replace in some situations; fall back to a
+            // remove + rename, which is still atomic enough for one writer.
+            let _ = fs::remove_file(path);
+            fs::rename(&temporary, path).map_err(|error| CoreError::io(path.to_path_buf(), error))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "octopad-core-test-{tag}-{}",
+            std::process::id() as u64
+                ^ std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn missing_config_means_factory_defaults() {
+        let paths = CorePaths::at(temp_dir("missing"));
+        let loaded = load_config(&paths);
+        assert!(loaded.problems.is_empty());
+        assert_eq!(loaded.config, crate::config::default_config());
+    }
+
+    #[test]
+    fn broken_config_falls_back_and_reports_the_problem() {
+        let dir = temp_dir("broken");
+        let paths = CorePaths::at(&dir);
+        fs::write(paths.config_file(), "{not json").unwrap();
+        let loaded = load_config(&paths);
+        assert_eq!(loaded.problems.len(), 1);
+        assert_eq!(loaded.config, crate::config::default_config());
+    }
+
+    #[test]
+    fn config_round_trips_on_disk() {
+        let paths = CorePaths::at(temp_dir("roundtrip"));
+        let mut config = crate::config::default_config();
+        config.modes[0].buttons[0].label = "Saved".into();
+        config.active_preset = Some("desk".into());
+        save_config(&paths, &config).expect("save");
+
+        let loaded = load_config(&paths);
+        assert_eq!(loaded.config.modes[0].buttons[0].label, "Saved");
+        assert_eq!(loaded.config.active_preset.as_deref(), Some("desk"));
+        // Pretty-printed, like the Python writer.
+        let text = fs::read_to_string(paths.config_file()).unwrap();
+        assert!(text.contains("\n  \"schemaVersion\""));
+    }
+
+    #[test]
+    fn presets_are_slugged_and_listed() {
+        let paths = CorePaths::at(temp_dir("presets"));
+        assert_eq!(preset_slug("My Preset!"), "my-preset");
+        assert_eq!(preset_slug("  "), "preset");
+        assert_eq!(preset_slug("a__b"), "a-b");
+
+        save_preset(&paths, "Work Setup", &serde_json::json!({"ok": true})).expect("save");
+        assert_eq!(list_presets(&paths), vec!["work-setup".to_string()]);
+        assert!(load_preset(&paths, "Work Setup").is_some());
+        assert!(delete_preset(&paths, "Work Setup"));
+        assert!(!delete_preset(&paths, "Work Setup"));
+        assert!(list_presets(&paths).is_empty());
+    }
+}

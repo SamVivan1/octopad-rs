@@ -1,0 +1,160 @@
+# Architecture
+
+The rewrite keeps the one rule that matters: **the window never knows how the
+pad works, and the backend never knows what a window is.** Everything else
+follows from that.
+
+```
+                 ┌──────────────────────────────┐
+                 │          octopad-app         │
+                 │  GPUI window, pages, theme   │
+                 └───────▲──────────────┬───────┘
+             Snapshot    │              │ Command
+             + Event     │              │
+                 ┌───────┴──────────────▼───────┐
+                 │         octopad-core         │
+                 │ config · protocol · links ·  │
+                 │ storage · firmware · actions │
+                 └──────────────────────────────┘
+```
+
+`octopad-app` depends on `octopad-core`; the reverse dependency would not
+compile. That is the whole swappability guarantee: an FFI shim, a JSON-RPC
+server, a second toolkit or a test can drive the same core without touching it.
+
+## The runtime shape
+
+`Core::start` loads the configuration, builds the initial state and spawns one
+worker thread. From then on:
+
+- the UI calls `core.send(Command)` — a `crossbeam-channel` send, never blocking
+  on I/O;
+- the worker applies the command, then publishes an `Arc<Snapshot>` (only when
+  the state actually changed) and any one-off `Event`s;
+- the UI holds the latest `Arc<Snapshot>` and repaints.
+
+```rust
+use octopad_core::{Command, Core, CoreOptions, Update};
+
+let core = Core::start(CoreOptions::default());
+let updates = core.subscribe();
+core.send(Command::SelectButton { index: 2 });
+
+for update in updates.iter() {
+    match update {
+        Update::Snapshot(snapshot) => render(snapshot),
+        Update::Event(event) => handle(event),
+    }
+}
+```
+
+Three properties are deliberate:
+
+- **Snapshots are immutable and shared.** Cloning is one `Arc` bump, and the
+  UI can keep a snapshot for a whole frame without copying `Config`.
+- **Identical states are not republished.** Publishing compares the candidate
+  with the current snapshot and bumps `Snapshot::version` only on a real change,
+  so a no-op command does not repaint the window.
+- **State and events are separate.** Anything that can be rebuilt from the state
+  (selected button, dirty flag, link pills) lives in `Snapshot`. Anything that
+  happens once (a console line, a toast, a failure) is an `Event`, so it is
+  never replayed by a repaint.
+
+`Core` is `Drop`-safe: dropping it sends `Command::Quit` and joins the worker.
+
+## The contract
+
+| Type | Direction | Notes |
+|------|-----------|-------|
+| `Command` | UI → core | Tagged enum (`{"command": "setLabel", ...}`), serialisable |
+| `Snapshot` | core → UI | Whole state, `serde` + `PartialEq`, cheap to clone |
+| `Event` | core → UI | `Console`, `Toast`, `Failed`, `Unsupported`, `ProfileExported`, `Quit` |
+| `Update` | core → UI | `Snapshot(Arc<Snapshot>)` or `Event(Event)` |
+
+Every one of them is a plain `serde` type, which is what makes an FFI or
+JSON-RPC bridge a translation layer rather than a rewrite.
+
+A command the build does not serve yet answers with
+`Event::Unsupported { command }`. That keeps the window honest: the button
+exists, but pressing it says which milestone owns the behaviour.
+
+## Configuration compatibility
+
+The Rust app reads and writes the same `config.json` as the Python apps
+(`schemaVersion: 3`), including the quirks:
+
+- **Field order is preserved.** `serde_json` runs with `preserve_order` and
+  `Config` declares fields in the Python order, so untouched profiles round-trip
+  byte-identically.
+- **Trigger slots keep their stored shape.** `TriggerSlot::One` is the legacy
+  `{...}` object, `TriggerSlot::Many` a list. A profile that was never edited
+  stays an object; editing a slot writes a list, exactly as Python does.
+- **Unknown action fields survive.** `Action` keeps `type` plus a flattened map,
+  so a profile written by a newer version is not stripped when saved.
+- **Reading is lenient, writing is explicit.** `normalize_value` fills defaults,
+  accepts single actions where lists are expected, migrates old `schemaVersion`s
+  and rejects nonsense; `to_value` writes the canonical shape.
+- **`signature_eq` decides "dirty".** It ignores `activeModeIndex`,
+  `activePreset` and `hostSlot`, because those are per-machine view state, not
+  profile content — the same rule as `state.py`.
+- **The host slot is machine-local.** Importing a profile, applying a preset or
+  resetting keeps this machine's `hostSlot`.
+
+Files live in `%APPDATA%\OctoPad` (`CorePaths::shared()`); tests use
+`CoreOptions::at(tempdir)` so they never touch the user's data. Writes are
+atomic (temporary file + rename) so a crash cannot leave a half-written
+`config.json`.
+
+## Module map (`octopad-core`)
+
+| Module | Responsibility |
+|--------|----------------|
+| `config` | schema v3 types, defaults, normalisation, migration, built-in presets |
+| `protocol` | pad line parsers (`BTN:`, `HELLO`, `HOST:`), command builders (`TIMING:`, `HOST:`, `NAME:`) |
+| `link` | arbitration: which input link is allowed to run a press, duplicate suppression |
+| `firmware` | the pad's standalone action table (ACT2 encoding, HID keycodes, sync payload) |
+| `semver` | version parsing/comparison for updates, including dev builds |
+| `storage` | shared paths, atomic save, preset slugs, lenient load with reported problems |
+| `command` / `snapshot` / `event` | the UI contract |
+| `core` | the worker thread and the dispatch of every command |
+| `error` | `CoreError`, `Problem` |
+
+## Input links
+
+The pad can be heard over USB and Bluetooth at the same time, and a press may
+arrive on both. `LinkManager` implements the Python rule set:
+
+- the policy is `auto`, `wired` or `bluetooth`;
+- `auto` prefers a connected cable and falls back to Bluetooth; a manual choice
+  is honoured even when the other link is up;
+- the first press runs, an identical press on the other link within
+  `DEDUPE_WINDOW` (300 ms) is dropped, and the same press is allowed again after
+  that window.
+
+This is pure logic with no I/O, which is why the ported test set from
+`tests/test_link_manager.py` runs without hardware.
+
+## Deliberate differences from the Python app
+
+- **BLE UUIDs follow the Nordic UART standard.** The Windows Python app swaps
+  TX/RX (`6e400002`/`6e400003`); Linux uses the correct NUS mapping. The Rust
+  core targets the firmware's NUS layout (`TX …0003` = pad → host,
+  `RX …0002` = host → pad) and will keep working on every platform.
+- **The core is synchronous.** One worker thread, blocking channels, no async
+  runtime yet. Transports in M1 add threads; if a transport needs async, it
+  gets its own runtime inside its module, not in the UI.
+- **No tray yet.** The tray menu arrives with M3; quitting currently closes the
+  window.
+
+## Where the next work goes
+
+| Milestone | Touches |
+|-----------|---------|
+| M1 | new `serial`/`ble` modules in the core, `SetLinkConnected` becomes real, `Snapshot::device` fills in |
+| M2 | `actions` module in the core (Windows API calls behind a trait so Linux can implement its own) |
+| M3 | `apps` scanner, import/export via file picker in the app, tray via GPUI |
+| M4 | `home_assistant` client, `HaState` becomes real |
+| M5 | `update` module: signed feed, download, OTA over USB/BLE |
+
+The UI only has to grow controls; none of these milestones should need a change
+to how the window gets its state.

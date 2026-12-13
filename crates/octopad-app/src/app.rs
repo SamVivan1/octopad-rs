@@ -1,0 +1,373 @@
+//! The window: header, sidebar, page body, and the bridge to the core.
+//!
+//! Rendering is a pure function of `Snapshot`; the only mutable state kept
+//! here is interface state (which page is open, sidebar collapsed, console
+//! scrollback). All device and configuration logic lives in `octopad-core`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, TitleBar, h_flex, v_flex};
+use gpui_kit::*;
+use octopad_core::{Command, Core, CoreOptions, Direction, Event, Level, Snapshot, Update};
+
+use crate::pages::Page;
+use crate::theme::{Palette, palette};
+
+pub struct OctoPadApp {
+    core: Core,
+    pub(crate) snapshot: Arc<Snapshot>,
+    pub(crate) page: Page,
+    pub(crate) sidebar_collapsed: bool,
+    pub(crate) console: Vec<(Direction, String)>,
+    pub(crate) message: Option<(Level, String)>,
+}
+
+impl OctoPadApp {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Follow the Windows light/dark appearance instead of hard-coding one.
+        let mode = match window.appearance() {
+            WindowAppearance::Light | WindowAppearance::VibrantLight => ThemeMode::Light,
+            _ => ThemeMode::Dark,
+        };
+        Theme::change(mode, None, cx);
+
+        let core = Core::start(CoreOptions::default());
+        let snapshot = core.snapshot();
+        let updates = core.subscribe();
+
+        // The core owns its own thread; the window polls the subscription and
+        // repaints only when a new snapshot or event arrives.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                while let Ok(update) = updates.try_recv() {
+                    let alive = this
+                        .update(cx, |app, cx| {
+                            app.apply(update, cx);
+                        })
+                        .is_ok();
+                    if !alive {
+                        return;
+                    }
+                }
+            }
+        })
+        .detach();
+
+        Self {
+            core,
+            snapshot,
+            page: Page::Buttons,
+            sidebar_collapsed: false,
+            console: Vec::new(),
+            message: None,
+        }
+    }
+
+    pub(crate) fn send(&self, command: Command) {
+        self.core.send(command);
+    }
+
+    pub(crate) fn palette(&self, cx: &Context<Self>) -> Palette {
+        palette(cx.theme().mode)
+    }
+
+    fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
+        match update {
+            Update::Snapshot(snapshot) => {
+                self.snapshot = snapshot;
+            }
+            Update::Event(event) => match event {
+                Event::Console { direction, line } => {
+                    self.console.push((direction, line));
+                    if self.console.len() > 500 {
+                        self.console.remove(0);
+                    }
+                }
+                Event::Toast { level, message } => {
+                    self.message = Some((level, message));
+                }
+                Event::Failed { message } => {
+                    self.message = Some((Level::Error, message));
+                }
+                Event::Unsupported { command } => {
+                    self.message = Some((
+                        Level::Warning,
+                        format!("Not available in this build yet: {command}"),
+                    ));
+                }
+                Event::ProfileExported { text } => {
+                    // There is no file picker yet; show the profile in the
+                    // console so the data is not lost.
+                    self.console.push((Direction::Info, text));
+                }
+                Event::Quit => {
+                    cx.quit();
+                }
+            },
+        }
+        cx.notify();
+    }
+
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        TitleBar::new().child(
+            h_flex()
+                .w_full()
+                .h(px(54.))
+                .px_3()
+                .gap_3()
+                .items_center()
+                .bg(p.panel())
+                .border_b_1()
+                .border_color(p.border())
+                .child(self.menu_button(cx))
+                .child(
+                    v_flex()
+                        .gap_0()
+                        .child(div().text_lg().text_color(p.text()).child("OctoPad"))
+                        .child(
+                            div().text_xs().text_color(p.muted()).child(
+                                self.snapshot
+                                    .config
+                                    .mode(self.snapshot.mode_index as usize)
+                                    .map(|mode| mode.name.clone())
+                                    .unwrap_or_default(),
+                            ),
+                        ),
+                )
+                .child(div().flex_1())
+                .child(self.pills(cx))
+                .child(self.save_button(cx)),
+        )
+    }
+
+    fn menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let collapsed = self.sidebar_collapsed;
+        div()
+            .id("menu")
+            .w(px(32.))
+            .h(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_lg()
+            .bg(p.card())
+            .border_1()
+            .border_color(p.border())
+            .text_color(p.muted())
+            .child("☰")
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.sidebar_collapsed = !collapsed;
+                cx.notify();
+            }))
+    }
+
+    fn save_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let dirty = self.snapshot.dirty;
+        let label = if dirty { "Save •" } else { "Save" };
+        div()
+            .id("save")
+            .h(px(32.))
+            .px_4()
+            .flex()
+            .items_center()
+            .rounded_lg()
+            .bg(if dirty { p.accent() } else { p.card() })
+            .text_color(if dirty {
+                p.color(p.accent_fg)
+            } else {
+                p.muted()
+            })
+            .border_1()
+            .border_color(p.border())
+            .child(label)
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.send(Command::Save);
+                cx.notify();
+            }))
+    }
+
+    fn pills(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let snapshot = &self.snapshot;
+        let usb = snapshot.serial.connected;
+        let ble = snapshot.ble.connected;
+        let policy = snapshot.links.policy;
+
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(pill(
+                &p,
+                if usb { p.ok } else { p.muted },
+                &format!("USB {}", if usb { "Connected" } else { "Off" }),
+            ))
+            .child(pill(
+                &p,
+                if ble { p.ok } else { p.muted },
+                &format!("BT {}", if ble { "Connected" } else { "Off" }),
+            ))
+            .child(pill(
+                &p,
+                if policy == octopad_core::InputLinkPolicy::Auto {
+                    p.muted
+                } else {
+                    p.accent
+                },
+                &format!("Input: {}", title_case(policy.as_str())),
+            ))
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let collapsed = self.sidebar_collapsed;
+        let width = if collapsed { 56. } else { 200. };
+
+        v_flex()
+            .w(px(width))
+            .h_full()
+            .py_2()
+            .gap_1()
+            .bg(p.panel())
+            .border_r_1()
+            .border_color(p.border())
+            .child(self.nav_item(Page::Buttons, "⌨", "Buttons", cx))
+            .child(self.nav_item(Page::Console, "▤", "Console", cx))
+            .child(self.nav_item(Page::Profiles, "🗂", "Profiles", cx))
+            .child(self.nav_item(Page::Settings, "⚙", "Settings", cx))
+            .child(self.nav_item(Page::Updates, "⬇", "Updates", cx))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .px_3()
+                    .text_xs()
+                    .text_color(p.muted())
+                    .child(if collapsed {
+                        String::new()
+                    } else {
+                        format!(
+                            "v{}  •  core {}",
+                            self.snapshot.app_version,
+                            octopad_core::API_VERSION
+                        )
+                    }),
+            )
+    }
+
+    fn nav_item(
+        &self,
+        page: Page,
+        glyph: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        let active = self.page == page;
+        let collapsed = self.sidebar_collapsed;
+        div()
+            .id(format!("nav-{}", page as usize))
+            .mx_2()
+            .h(px(34.))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_3()
+            .rounded_lg()
+            .bg(if active {
+                p.color(p.card_active)
+            } else {
+                p.panel()
+            })
+            .border_1()
+            .border_color(if active { p.accent() } else { p.panel() })
+            .text_color(if active { p.accent() } else { p.muted() })
+            .child(glyph)
+            .when(!collapsed, |this| this.child(label))
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.page = page;
+                cx.notify();
+            }))
+    }
+
+    fn message_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let (level, message) = self.message.clone().unwrap_or((Level::Info, String::new()));
+        let colour = match level {
+            Level::Success => p.ok,
+            Level::Warning => p.warn,
+            Level::Error => p.err,
+            Level::Info => p.accent,
+        };
+        div()
+            .w_full()
+            .px_4()
+            .py_2()
+            .bg(p.color(colour))
+            .text_color(p.color(0xffffff))
+            .text_sm()
+            .child(message)
+    }
+}
+
+/// A tiny fluent conditional, since GPUI 0.3 no longer exports its own.
+pub(crate) trait WhenExt: Sized {
+    fn when(self, condition: bool, then: impl FnOnce(Self) -> Self) -> Self {
+        if condition { then(self) } else { self }
+    }
+}
+
+impl<T: Sized> WhenExt for T {}
+
+pub(crate) fn pill(p: &Palette, colour: u32, label: &str) -> impl IntoElement {
+    h_flex()
+        .gap_2()
+        .items_center()
+        .h(px(26.))
+        .px_3()
+        .rounded_full()
+        .bg(p.card())
+        .border_1()
+        .border_color(p.border())
+        .text_xs()
+        .text_color(p.text())
+        .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(p.color(colour)))
+        .child(label.to_string())
+}
+
+pub(crate) fn title_case(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+impl Render for OctoPadApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let page = self.page;
+        v_flex()
+            .size_full()
+            .bg(p.bg())
+            .text_color(p.text())
+            .child(self.title_bar(cx))
+            .child(h_flex().flex_1().min_h_0().child(self.sidebar(cx)).child(
+                v_flex().flex_1().min_w_0().h_full().child(match page {
+                    Page::Buttons => self.page_buttons(window, cx).into_any_element(),
+                    Page::Console => self.page_console(window, cx).into_any_element(),
+                    Page::Profiles => self.page_profiles(window, cx).into_any_element(),
+                    Page::Settings => self.page_settings(window, cx).into_any_element(),
+                    Page::Updates => self.page_updates(window, cx).into_any_element(),
+                }),
+            ))
+            .when(self.message.is_some(), |this| {
+                this.child(self.message_bar(cx))
+            })
+    }
+}

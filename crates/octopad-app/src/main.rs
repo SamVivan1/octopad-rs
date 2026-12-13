@@ -1,0 +1,42 @@
+//! OctoPad for Windows, the Rust rewrite.
+//!
+//! The binary is deliberately thin: it starts the core and opens one GPUI
+//! window. Everything a user can see comes from [`octopad_core::Snapshot`], and
+//! everything the user can do is an [`octopad_core::Command`].
+
+mod app;
+mod pages;
+mod theme;
+
+use gpui_kit::component::TitleBar;
+use gpui_kit::*;
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .init();
+
+    application().with_assets(assets::Assets).run(|cx| {
+        // Registers the theme, the component globals and the window
+        // extensions; nothing styled renders before this call.
+        init(cx);
+
+        let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
+        let options = WindowOptions {
+            titlebar: Some(TitleBar::title_bar_options()),
+            // The title bar handles its own dragging and double click.
+            app_owns_titlebar_drag: true,
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(940.), px(620.))),
+            ..TitleBar::window_options()
+        };
+
+        open_window(options, cx, |window, cx| {
+            cx.new(|cx| app::OctoPadApp::new(window, cx))
+        })
+        .detach_and_log_err(cx);
+    });
+}

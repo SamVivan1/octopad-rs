@@ -1,0 +1,1047 @@
+//! Page bodies. Every value comes from the snapshot; every interaction is a
+//! [`Command`] sent to the core.
+
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::*;
+use octopad_core::{Action, Command, Direction, InputLinkPolicy, TimingField, Trigger};
+
+use crate::app::{OctoPadApp, WhenExt, pill, title_case};
+use crate::theme::Palette;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Buttons,
+    Console,
+    Profiles,
+    Settings,
+    Updates,
+}
+
+fn card(p: &Palette) -> Div {
+    v_flex()
+        .bg(p.card())
+        .border_1()
+        .border_color(p.border())
+        .rounded_lg()
+        .p_4()
+        .gap_3()
+}
+
+fn muted_text(p: &Palette, text: impl Into<SharedString>) -> impl IntoElement {
+    div().text_xs().text_color(p.muted()).child(text.into())
+}
+
+fn action_colour(p: &Palette, trigger: Trigger) -> u32 {
+    match trigger {
+        Trigger::Single => p.trigger_single,
+        Trigger::Double => p.trigger_double,
+        Trigger::Hold => p.trigger_hold,
+    }
+}
+
+/// A one-line description of what an action does, for the cards and rows.
+pub(crate) fn action_summary(action: &Action) -> String {
+    match action.kind.as_str() {
+        "none" | "" => "Nothing".into(),
+        "shortcut" => {
+            let mut parts = action.strings_field("modifiers");
+            parts.push(action.str_field("key").to_string());
+            parts
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .map(|part| title_case(&part))
+                .collect::<Vec<_>>()
+                .join(" + ")
+        }
+        "text" => format!("“{}”", action.str_field("text")),
+        "media" => action.str_field("mediaKey").replace('_', " "),
+        "audio_output" => format!("{} sinks", action.array_field("sinks").len()),
+        "launch_app" => {
+            let name = action.str_field("appName");
+            if name.is_empty() {
+                "Pick an app".into()
+            } else {
+                name.into()
+            }
+        }
+        "system_action" => {
+            let name = action.str_field("presetName");
+            if name.is_empty() {
+                action.str_field("presetId").into()
+            } else {
+                name.into()
+            }
+        }
+        "bash_script" => action.str_field("script").chars().take(32).collect(),
+        "home_assistant" => {
+            let name = action.str_field("friendlyName");
+            if name.is_empty() {
+                let entity = action.str_field("entityId");
+                if entity.is_empty() {
+                    "Pick an entity".into()
+                } else {
+                    entity.into()
+                }
+            } else {
+                name.into()
+            }
+        }
+        "ha_webhook" => action.str_field("url").to_string(),
+        "delay" => format!("{} s", action.f64_field("seconds").unwrap_or(0.0)),
+        "mode_toggle" => "Switch Desktop / HA".into(),
+        "host_switch" => format!("Host: {}", action.str_field("host")),
+        other => Action::label_for_kind(other).to_string(),
+    }
+}
+
+impl OctoPadApp {
+    // ---------------------------------------------------------------- buttons
+    pub(crate) fn page_buttons(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .items_start()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .p_4()
+                    .gap_3()
+                    .child(self.mode_switch(cx))
+                    .child(self.key_grid(cx)),
+            )
+            .child(self.inspector(cx))
+    }
+
+    fn mode_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let active = self.snapshot.mode_index;
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .p_1()
+                    .rounded_lg()
+                    .bg(p.panel())
+                    .border_1()
+                    .border_color(p.border())
+                    .child(self.mode_segment(0, "Desktop", active == 0, cx))
+                    .child(self.mode_segment(1, "Home Assistant", active == 1, cx)),
+            )
+            .child(div().flex_1())
+            .child(muted_text(
+                &p,
+                format!(
+                    "{} buttons × Single / Double / Hold",
+                    self.snapshot
+                        .config
+                        .mode(active as usize)
+                        .map(|mode| mode.buttons.len())
+                        .unwrap_or(0)
+                ),
+            ))
+    }
+
+    fn mode_segment(
+        &self,
+        index: u8,
+        label: &str,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        div()
+            .id(("mode", index as usize))
+            .h(px(28.))
+            .px_3()
+            .flex()
+            .items_center()
+            .rounded_md()
+            .bg(if selected { p.accent() } else { p.panel() })
+            .text_color(if selected {
+                p.color(p.accent_fg)
+            } else {
+                p.muted()
+            })
+            .text_sm()
+            .child(label.to_string())
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.send(Command::SetMode { index });
+                cx.notify();
+            }))
+    }
+
+    fn key_grid(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        v_flex()
+            .gap_3()
+            .p_4()
+            .rounded_lg()
+            .bg(p.panel())
+            .border_1()
+            .border_color(p.border())
+            .children((0..2).map(|row| {
+                h_flex().gap_3().children((0..4).map(|column| {
+                    let index = row * 4 + column;
+                    self.key_card(index, cx).into_any_element()
+                }))
+            }))
+    }
+
+    fn key_card(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let selected = self.snapshot.selected_button as usize == index;
+        let button = self
+            .snapshot
+            .config
+            .button(self.snapshot.mode_index as usize, index)
+            .cloned()
+            .unwrap_or_default();
+        let triggers = [Trigger::Single, Trigger::Double, Trigger::Hold];
+
+        v_flex()
+            .id(("key", index))
+            .w(px(158.))
+            .h(px(120.))
+            .p_3()
+            .gap_2()
+            .rounded_lg()
+            .bg(if selected {
+                p.color(p.card_active)
+            } else {
+                p.card()
+            })
+            .border_2()
+            .border_color(if selected { p.accent() } else { p.border() })
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.send(Command::SelectButton { index: index as u8 });
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(24.))
+                            .h(px(24.))
+                            .rounded_full()
+                            .bg(p.accent())
+                            .text_color(p.color(p.accent_fg))
+                            .text_xs()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(format!("B{}", index + 1)),
+                    )
+                    .child(h_flex().gap_1().children(triggers.iter().map(|trigger| {
+                        let bound = button
+                            .actions(*trigger)
+                            .iter()
+                            .any(|action| !action.is_none());
+                        div()
+                            .w(px(8.))
+                            .h(px(8.))
+                            .rounded_full()
+                            .bg(p.color(if bound {
+                                action_colour(&p, *trigger)
+                            } else {
+                                p.border
+                            }))
+                    }))),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(p.text())
+                    .child(button.label.clone()),
+            )
+            .child(muted_text(
+                &p,
+                action_summary(&button.first_action().unwrap_or_else(Action::none)),
+            ))
+    }
+
+    fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let button = &self.snapshot.active_button;
+        v_flex()
+            .w(px(340.))
+            .h_full()
+            .p_4()
+            .gap_3()
+            .bg(p.panel())
+            .border_l_1()
+            .border_color(p.border())
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div().text_xs().text_color(p.muted()).child(format!(
+                                    "BUTTON B{}",
+                                    self.snapshot.selected_button + 1
+                                )),
+                            )
+                            .child(div().flex_1())
+                            .child(div().text_xs().text_color(p.muted()).child(format!(
+                                        "{} · pin {}",
+                                        self.snapshot
+                                            .config
+                                            .mode(self.snapshot.mode_index as usize)
+                                            .map(|mode| mode.name.as_str())
+                                            .unwrap_or(""),
+                                        button.pin
+                                    ))),
+                    )
+                    .child(
+                        div()
+                            .text_lg()
+                            .text_color(p.text())
+                            .child(button.label.clone()),
+                    ),
+            )
+            .children(
+                Trigger::ALL
+                    .iter()
+                    .map(|trigger| self.trigger_section(*trigger, cx).into_any_element()),
+            )
+    }
+
+    fn trigger_section(&self, trigger: Trigger, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let actions = self.snapshot.active_button.actions(trigger);
+        let colour = action_colour(&p, trigger);
+
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(p.color(colour)))
+                    .child(div().text_sm().text_color(p.text()).child(format!(
+                        "{} · {}",
+                        trigger.label(),
+                        actions.len()
+                    )))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id(format!("add-{}", trigger.as_str()))
+                            .w(px(22.))
+                            .h(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .bg(p.card())
+                            .border_1()
+                            .border_color(p.border())
+                            .text_color(p.color(colour))
+                            .child("+")
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.send(Command::AddAction {
+                                    trigger,
+                                    action: Some(octopad_core::config::default_action("none")),
+                                });
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .children(actions.iter().enumerate().map(|(index, action)| {
+                self.action_row(trigger, index, action, actions.len(), cx)
+                    .into_any_element()
+            }))
+    }
+
+    fn action_row(
+        &self,
+        trigger: Trigger,
+        index: usize,
+        action: &Action,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        let colour = action_colour(&p, trigger);
+        let kind_label = Action::label_for_kind(&action.kind);
+        let summary = action_summary(action);
+
+        h_flex()
+            .gap_2()
+            .p_2()
+            .rounded_md()
+            .bg(p.card())
+            .border_1()
+            .border_color(p.border())
+            .child(div().w(px(3.)).h_full().rounded_full().bg(p.color(colour)))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0()
+                    .child(div().text_xs().text_color(p.text()).child(kind_label))
+                    .child(muted_text(&p, summary)),
+            )
+            .child(self.row_button(
+                format!("up-{}-{index}", trigger.as_str()),
+                "↑",
+                index > 0,
+                Command::MoveAction {
+                    trigger,
+                    index,
+                    delta: -1,
+                },
+                cx,
+            ))
+            .child(self.row_button(
+                format!("down-{}-{index}", trigger.as_str()),
+                "↓",
+                index + 1 < count,
+                Command::MoveAction {
+                    trigger,
+                    index,
+                    delta: 1,
+                },
+                cx,
+            ))
+            .child(self.row_button(
+                format!("del-{}-{index}", trigger.as_str()),
+                "✕",
+                true,
+                Command::RemoveAction { trigger, index },
+                cx,
+            ))
+    }
+
+    fn row_button(
+        &self,
+        id: String,
+        label: &'static str,
+        enabled: bool,
+        command: Command,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        div()
+            .id(id)
+            .w(px(24.))
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .bg(p.panel())
+            .border_1()
+            .border_color(p.border())
+            .text_xs()
+            .text_color(if enabled {
+                p.muted()
+            } else {
+                p.color(p.border)
+            })
+            .child(label)
+            .when(enabled, |this| {
+                this.on_click(cx.listener(move |app, _, _, cx| {
+                    app.send(command.clone());
+                    cx.notify();
+                }))
+            })
+    }
+
+    // ---------------------------------------------------------------- console
+    pub(crate) fn page_console(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        let lines = self.console.clone();
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .p_4()
+            .gap_3()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().text_lg().text_color(p.text()).child("Console"))
+                    .child(pill(
+                        &p,
+                        if self.snapshot.serial.connected {
+                            p.ok
+                        } else {
+                            p.muted
+                        },
+                        &self
+                            .snapshot
+                            .serial
+                            .detail
+                            .clone()
+                            .unwrap_or_else(|| "No USB port".into()),
+                    ))
+                    .child(div().flex_1())
+                    .child(muted_text(&p, format!("{} lines", lines.len()))),
+            )
+            .child(
+                v_flex()
+                    .id("console-log")
+                    .flex_1()
+                    .min_h_0()
+                    .p_3()
+                    .gap_1()
+                    .rounded_lg()
+                    .bg(p.panel())
+                    .border_1()
+                    .border_color(p.border())
+                    .overflow_y_scroll()
+                    .children(lines.iter().map(|(direction, line)| {
+                        let colour = match direction {
+                            Direction::In => p.text,
+                            Direction::Out => p.accent,
+                            Direction::Info => p.muted,
+                        };
+                        div()
+                            .text_xs()
+                            .text_color(p.color(colour))
+                            .child(line.clone())
+                    })),
+            )
+            .child(muted_text(
+                &p,
+                "The command box and live port selection land with the USB transport.",
+            ))
+    }
+
+    // --------------------------------------------------------------- profiles
+    pub(crate) fn page_profiles(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        let snapshot = self.snapshot.clone();
+
+        v_flex()
+            .id("profiles-page")
+            .flex_1()
+            .min_h_0()
+            .p_4()
+            .gap_3()
+            .overflow_y_scroll()
+            .child(div().text_lg().text_color(p.text()).child("Profiles"))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(
+                        card(&p)
+                            .flex_1()
+                            .child(div().text_sm().child("Built-in presets"))
+                            .children(octopad_core::config::BUILT_IN_PRESETS.iter().map(
+                                |(id, name, description)| {
+                                    self.preset_row(
+                                        id.to_string(),
+                                        name.to_string(),
+                                        description.to_string(),
+                                        None,
+                                        cx,
+                                    )
+                                    .into_any_element()
+                                },
+                            )),
+                    )
+                    .child(
+                        card(&p)
+                            .flex_1()
+                            .child(div().text_sm().child("Your presets"))
+                            .when(snapshot.user_presets.is_empty(), |this| {
+                                this.child(muted_text(&p, "No saved presets yet."))
+                            })
+                            .children(snapshot.user_presets.iter().map(|name| {
+                                self.preset_row(
+                                    name.clone(),
+                                    name.clone(),
+                                    "Saved on this machine".into(),
+                                    Some(name.clone()),
+                                    cx,
+                                )
+                                .into_any_element()
+                            })),
+                    ),
+            )
+            .child(
+                card(&p)
+                    .child(div().text_sm().child("Profile"))
+                    .child(muted_text(
+                        &p,
+                        "Save keeps the current buttons in config.json; Reset restores the factory layout.",
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(self.action_button(
+                                "reset",
+                                "Reset to default",
+                                false,
+                                Command::ResetToDefault,
+                                cx,
+                            ))
+                            .child(self.action_button(
+                                "export",
+                                "Export to console",
+                                false,
+                                Command::ExportProfile,
+                                cx,
+                            ))
+                            .child(self.action_button(
+                                "save-profile",
+                                "Save",
+                                true,
+                                Command::Save,
+                                cx,
+                            )),
+                    ),
+            )
+    }
+
+    fn preset_row(
+        &self,
+        id: String,
+        name: String,
+        description: String,
+        user_preset: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        let active = self.snapshot.active_preset.as_deref() == user_preset.as_deref()
+            && user_preset.is_some();
+        h_flex()
+            .items_center()
+            .gap_2()
+            .p_2()
+            .rounded_md()
+            .bg(p.panel())
+            .border_1()
+            .border_color(if active { p.accent() } else { p.border() })
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0()
+                    .child(div().text_sm().text_color(p.text()).child(name))
+                    .child(muted_text(&p, description)),
+            )
+            .child({
+                let command = match &user_preset {
+                    Some(name) => Command::ApplyUserPreset { name: name.clone() },
+                    None => Command::ApplyBuiltInPreset { id: id.clone() },
+                };
+                self.action_button(format!("apply-{id}"), "Apply", false, command, cx)
+                    .into_any_element()
+            })
+            .when(user_preset.is_some(), |this| {
+                let name = user_preset.clone().unwrap_or_default();
+                this.child(
+                    self.action_button(
+                        format!("delete-{name}"),
+                        "Delete",
+                        false,
+                        Command::DeleteUserPreset { name },
+                        cx,
+                    )
+                    .into_any_element(),
+                )
+            })
+    }
+
+    fn action_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: &'static str,
+        primary: bool,
+        command: Command,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        div()
+            .id(id)
+            .h(px(28.))
+            .px_3()
+            .flex()
+            .items_center()
+            .rounded_md()
+            .bg(if primary { p.accent() } else { p.card() })
+            .text_color(if primary {
+                p.color(p.accent_fg)
+            } else {
+                p.text()
+            })
+            .border_1()
+            .border_color(p.border())
+            .text_sm()
+            .child(label)
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.send(command.clone());
+                cx.notify();
+            }))
+    }
+
+    // --------------------------------------------------------------- settings
+    pub(crate) fn page_settings(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        let config = &self.snapshot.config;
+
+        v_flex()
+            .id("settings-page")
+            .flex_1()
+            .min_h_0()
+            .p_4()
+            .gap_3()
+            .overflow_y_scroll()
+            .child(div().text_lg().text_color(p.text()).child("Settings"))
+            .child(
+                card(&p)
+                    .child(div().text_sm().child("Timings"))
+                    .child(muted_text(
+                        &p,
+                        "Sent to the pad; the firmware treats these as authoritative.",
+                    ))
+                    .child(self.timing_row(
+                        "Debounce",
+                        TimingField::DebounceMs,
+                        config.debounce_ms,
+                        5,
+                        1,
+                        cx,
+                    ))
+                    .child(self.timing_row(
+                        "Click window",
+                        TimingField::ClickTimeoutMs,
+                        config.click_timeout_ms,
+                        10,
+                        10,
+                        cx,
+                    ))
+                    .child(self.timing_row(
+                        "Hold threshold",
+                        TimingField::HoldTimeoutMs,
+                        config.hold_timeout_ms,
+                        10,
+                        10,
+                        cx,
+                    )),
+            )
+            .child(
+                card(&p)
+                    .child(div().text_sm().child("Connection"))
+                    .child(muted_text(
+                        &p,
+                        "Only the active link runs actions, so a press cannot fire twice when USB and Bluetooth are both connected.",
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(muted_text(&p, "Input link"))
+                            .child(div().flex_1())
+                            .child(self.link_segment(InputLinkPolicy::Auto, cx))
+                            .child(self.link_segment(InputLinkPolicy::Wired, cx))
+                            .child(self.link_segment(InputLinkPolicy::Bluetooth, cx)),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(muted_text(&p, "Active input"))
+                            .child(div().flex_1())
+                            .child(pill(
+                                &p,
+                                if self.snapshot.links.active.is_some() { p.ok } else { p.muted },
+                                &self
+                                    .snapshot
+                                    .links
+                                    .active
+                                    .map(|link| link.label().to_string())
+                                    .unwrap_or_else(|| "None".into()),
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(self.action_button(
+                                "release-usb",
+                                "Release USB",
+                                false,
+                                Command::ReleaseUsb,
+                                cx,
+                            ))
+                            .child(self.action_button(
+                                "reconnect-usb",
+                                "Reconnect USB",
+                                false,
+                                Command::ReconnectUsb,
+                                cx,
+                            ))
+                            .child(self.action_button(
+                                "sync-actions",
+                                "Sync actions to pad",
+                                false,
+                                Command::SyncFirmwareActions,
+                                cx,
+                            )),
+                    ),
+            )
+            .child(
+                card(&p)
+                    .child(div().text_sm().child("Host keymap"))
+                    .child(muted_text(
+                        &p,
+                        "The pad keeps two keymaps, one per paired machine. Choose which one this machine owns.",
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(self.host_segment(0, cx))
+                            .child(self.host_segment(1, cx)),
+                    ),
+            )
+            .child(
+                card(&p)
+                    .child(div().text_sm().child("Device"))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(muted_text(&p, "Name"))
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .child(self.snapshot.device.name.clone().unwrap_or_else(|| "—".into())),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(muted_text(&p, "Firmware"))
+                            .child(div().flex_1())
+                            .child(
+                                div().text_sm().child(
+                                    self.snapshot
+                                        .device
+                                        .firmware_version
+                                        .clone()
+                                        .unwrap_or_else(|| "—".into()),
+                                ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(muted_text(&p, "Standalone actions"))
+                            .child(div().flex_1())
+                            .child(match self.snapshot.pad_synced {
+                                Some(true) => pill(&p, p.ok, "On the pad"),
+                                Some(false) => pill(&p, p.warn, "Not synced"),
+                                None => pill(&p, p.muted, "Unknown"),
+                            }),
+                    ),
+            )
+    }
+
+    fn timing_row(
+        &self,
+        label: &'static str,
+        field: TimingField,
+        value: u32,
+        step: u32,
+        minimum: u32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(div().w(px(150.)).text_sm().child(label))
+            .child(
+                div()
+                    .w(px(70.))
+                    .text_sm()
+                    .text_color(p.text())
+                    .child(format!("{value} ms")),
+            )
+            .child(div().flex_1())
+            .child(self.action_button(
+                format!("{field:?}-minus"),
+                "−",
+                false,
+                Command::SetTiming {
+                    field,
+                    value: value.saturating_sub(step).max(minimum),
+                },
+                cx,
+            ))
+            .child(self.action_button(
+                format!("{field:?}-plus"),
+                "+",
+                false,
+                Command::SetTiming {
+                    field,
+                    value: value + step,
+                },
+                cx,
+            ))
+    }
+
+    fn link_segment(&self, policy: InputLinkPolicy, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let selected = self.snapshot.links.policy == policy;
+        div()
+            .id(format!("policy-{}", policy.as_str()))
+            .h(px(26.))
+            .px_3()
+            .flex()
+            .items_center()
+            .rounded_md()
+            .bg(if selected { p.accent() } else { p.card() })
+            .text_color(if selected {
+                p.color(p.accent_fg)
+            } else {
+                p.muted()
+            })
+            .border_1()
+            .border_color(p.border())
+            .text_xs()
+            .child(title_case(policy.as_str()))
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.send(Command::SetInputLink { policy });
+                cx.notify();
+            }))
+    }
+
+    fn host_segment(&self, slot: u8, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let selected = self.snapshot.config.host_slot == slot;
+        div()
+            .id(("host", slot as usize))
+            .h(px(30.))
+            .px_4()
+            .flex()
+            .items_center()
+            .rounded_md()
+            .bg(if selected { p.accent() } else { p.card() })
+            .text_color(if selected {
+                p.color(p.accent_fg)
+            } else {
+                p.muted()
+            })
+            .border_1()
+            .border_color(p.border())
+            .text_sm()
+            .child(format!("Host {}", slot + 1))
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.send(Command::SetHostSlot { slot });
+                cx.notify();
+            }))
+    }
+
+    // ---------------------------------------------------------------- updates
+    pub(crate) fn page_updates(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        let updates = &self.snapshot.updates;
+
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .p_4()
+            .gap_3()
+            .child(div().text_lg().text_color(p.text()).child("Updates"))
+            .child(
+                card(&p)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(muted_text(&p, "Application"))
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .child(format!("v{}", self.snapshot.app_version)),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(muted_text(&p, "Pad firmware"))
+                            .child(div().flex_1())
+                            .child(
+                                div().text_sm().child(
+                                    self.snapshot
+                                        .device
+                                        .firmware_version
+                                        .clone()
+                                        .unwrap_or_else(|| "—".into()),
+                                ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(muted_text(&p, "Status"))
+                            .child(div().flex_1())
+                            .child(div().text_sm().child(if updates.message.is_empty() {
+                                updates.phase.clone()
+                            } else {
+                                updates.message.clone()
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(self.action_button(
+                                "check-updates",
+                                "Check for updates",
+                                true,
+                                Command::CheckUpdates,
+                                cx,
+                            ))
+                            .child(self.action_button(
+                                "install-app",
+                                "Install app update",
+                                false,
+                                Command::InstallAppUpdate,
+                                cx,
+                            ))
+                            .child(self.action_button(
+                                "install-firmware",
+                                "Install firmware",
+                                false,
+                                Command::InstallFirmware,
+                                cx,
+                            )),
+                    ),
+            )
+            .child(muted_text(
+                &p,
+                "Signed feed verification, download and flashing arrive in milestone M5.",
+            ))
+    }
+}
