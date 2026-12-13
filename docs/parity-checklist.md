@@ -20,7 +20,7 @@ Status: **done** = ported and covered by a test or visible in the window ·
 | Factory layout and labels | done | `config::default_config` |
 | Built-in presets (3) | done | `config::BUILT_IN_PRESETS` |
 | Save / apply / delete user presets (slugged) | done | `storage`, `Command::*Preset` |
-| Import / export a profile | partial | import works via the native open dialog (M3-06); export still goes to the console until M3-07 |
+| Import / export a profile | done | native open and save dialogs (M3-06, M3-07); exported JSON is the same shape the Python app reads |
 | Edit a label | partial | `Command::SetLabel` works; the window has no text field yet |
 | Add / remove / reorder actions | done | `AddAction`, `RemoveAction`, `MoveAction` + tests |
 | Edit an action's kind and payload | planned | needs the action editor UI (tabs per trigger) |

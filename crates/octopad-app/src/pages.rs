@@ -724,13 +724,24 @@ impl OctoPadApp {
                                         app.pick_profile_to_import(cx);
                                     })),
                             )
-                            .child(self.action_button(
-                                "export",
-                                "Export to console",
-                                false,
-                                Command::ExportProfile,
-                                cx,
-                            ))
+                            .child(
+                                div()
+                                    .id("export")
+                                    .h(px(28.))
+                                    .px_3()
+                                    .flex()
+                                    .items_center()
+                                    .rounded_md()
+                                    .bg(p.card())
+                                    .text_color(p.text())
+                                    .border_1()
+                                    .border_color(p.border())
+                                    .text_sm()
+                                    .child("Export…")
+                                    .on_click(cx.listener(|app, _, _, cx| {
+                                        app.pick_profile_to_export(cx);
+                                    })),
+                            )
                             .child(self.action_button(
                                 "save-profile",
                                 "Save",

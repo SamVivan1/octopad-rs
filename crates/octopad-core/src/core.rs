@@ -1016,6 +1016,18 @@ impl AppState {
                     ))),
                 }
             }
+            Command::ExportProfileFile { path } => {
+                match storage::export_profile(&path, &self.config) {
+                    Ok(()) => events.push(Event::toast(
+                        Level::Info,
+                        format!("Exported profile to {}", path.display()),
+                    )),
+                    Err(error) => events.push(Event::failed(format!(
+                        "Could not export to {}: {error}",
+                        path.display()
+                    ))),
+                }
+            }
             Command::ExportProfile => {
                 events.push(Event::ProfileExported {
                     text: serde_json::to_string_pretty(&self.config.to_value()).unwrap_or_default(),
@@ -1416,6 +1428,27 @@ mod tests {
         core.send(Command::ImportProfileFile { path });
         let snapshot = wait_for(&core, |snapshot| snapshot.active_button.label == "FromFile");
         assert_eq!(snapshot.config.host_slot, 1);
+    }
+
+    #[test]
+    fn an_exported_profile_imports_back_identically() {
+        let (core, dir) = start("export-file");
+        std::fs::create_dir_all(&dir).unwrap();
+        core.send(Command::SetLabel {
+            text: "Round".into(),
+        });
+        wait_for(&core, |snapshot| snapshot.active_button.label == "Round");
+        let path = dir.join("out.json");
+        core.send(Command::ExportProfileFile { path: path.clone() });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !path.exists() {
+            assert!(std::time::Instant::now() < deadline, "export never written");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let config = Config::from_value(&value).expect("exported file is a profile");
+        assert_eq!(config.to_value(), core.snapshot().config.to_value());
     }
 
     #[test]

@@ -150,6 +150,30 @@ impl OctoPadApp {
         .detach();
     }
 
+    /// Native save dialog; the core writes the file.
+    pub(crate) fn pick_profile_to_export(&mut self, cx: &mut Context<Self>) {
+        let directory = std::env::current_dir().unwrap_or_default();
+        let picked = cx.prompt_for_new_path(&directory, Some("octopad-profile.json"));
+        cx.spawn(async move |this, cx| {
+            let result = picked.await;
+            this.update(cx, |app, cx| {
+                match result {
+                    Ok(Ok(Some(path))) => app.send(Command::ExportProfileFile { path }),
+                    Ok(Ok(None)) | Err(_) => {}
+                    Ok(Err(error)) => {
+                        app.message = Some((
+                            Level::Error,
+                            format!("Could not open the file dialog: {error}"),
+                        ));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
             Update::Snapshot(snapshot) => {

@@ -92,6 +92,10 @@ pub enum Command {
         path: std::path::PathBuf,
     },
     ExportProfile,
+    /// Write the current profile to a file chosen in the window's save dialog.
+    ExportProfileFile {
+        path: std::path::PathBuf,
+    },
 
     // ---- links and device ------------------------------------------------
     SetInputLink {
@@ -167,6 +171,7 @@ impl Command {
             Self::ImportProfile { .. } => "importProfile",
             Self::ImportProfileFile { .. } => "importProfileFile",
             Self::ExportProfile => "exportProfile",
+            Self::ExportProfileFile { .. } => "exportProfileFile",
             Self::SetInputLink { .. } => "setInputLink",
             Self::SetLinkConnected { .. } => "setLinkConnected",
             Self::SetHostSlot { .. } => "setHostSlot",

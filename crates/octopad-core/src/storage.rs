@@ -106,6 +106,12 @@ pub fn save_config(paths: &CorePaths, config: &Config) -> Result<(), CoreError> 
     write_json(&paths.config_file(), &config.to_value())
 }
 
+/// Write the profile to a user-chosen file: same canonical JSON as
+/// `config.json`, so the Python app reads it unchanged.
+pub fn export_profile(path: &std::path::Path, config: &Config) -> Result<(), CoreError> {
+    write_json(path, &config.to_value())
+}
+
 pub fn save_preset(
     paths: &CorePaths,
     name: &str,
