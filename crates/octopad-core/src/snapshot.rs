@@ -94,6 +94,10 @@ pub struct Snapshot {
     pub user_presets: Vec<String>,
     pub links: LinkStatus,
     pub serial: TransportState,
+    /// Pad-capable USB ports seen right now, for the console's port picker.
+    pub usb_ports: Vec<String>,
+    /// The port the user pinned, or `None` for "any".
+    pub usb_selected: Option<String>,
     pub ble: TransportState,
     pub device: DeviceState,
     /// `Some(true)` once the action table is on the pad.
@@ -121,6 +125,8 @@ impl Default for Snapshot {
             user_presets: Vec::new(),
             links: LinkStatus::default(),
             serial: TransportState::default(),
+            usb_ports: Vec::new(),
+            usb_selected: None,
             ble: TransportState::default(),
             device: DeviceState::default(),
             pad_synced: None,

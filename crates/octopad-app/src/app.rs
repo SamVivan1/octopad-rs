@@ -38,6 +38,13 @@ pub struct OctoPadApp {
     /// One text input per (trigger, row, field) of the open action forms.
     pub(crate) field_inputs: RefCell<HashMap<String, Entity<InputState>>>,
     pub(crate) field_subs: RefCell<Vec<Subscription>>,
+    /// Console command box, its history (oldest first) and the recall cursor.
+    pub(crate) command_input: Entity<InputState>,
+    pub(crate) history: Vec<String>,
+    pub(crate) history_pos: Option<usize>,
+    /// Stop following new lines so the log can be read.
+    pub(crate) console_paused: bool,
+    pub(crate) console_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -78,7 +85,18 @@ impl OctoPadApp {
         let label_input = cx.new(|cx| InputState::new(window, cx).placeholder("Button label"));
         let app_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter applications"));
+        let command_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Send a command, e.g. WHO"));
         let subscriptions = vec![
+            cx.subscribe_in(
+                &command_input,
+                window,
+                |app, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        app.submit_command(window, cx);
+                    }
+                },
+            ),
             cx.subscribe(&app_filter, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -105,6 +123,11 @@ impl OctoPadApp {
             app_filter,
             field_inputs: RefCell::new(HashMap::new()),
             field_subs: RefCell::new(Vec::new()),
+            command_input,
+            history: Vec::new(),
+            history_pos: None,
+            console_paused: false,
+            console_scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -148,6 +171,41 @@ impl OctoPadApp {
             .ok();
         })
         .detach();
+    }
+
+    /// Send the console box's line to the pad and remember it.
+    fn submit_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let line = self.command_input.read(cx).value().trim().to_string();
+        if line.is_empty() {
+            return;
+        }
+        if self.history.last() != Some(&line) {
+            self.history.push(line.clone());
+        }
+        self.history_pos = None;
+        self.send(Command::SendCommand { line });
+        self.command_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    /// Up/Down in the command box walks the history.
+    pub(crate) fn recall_history(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.is_empty() {
+            return;
+        }
+        let last = self.history.len() - 1;
+        let next = match (self.history_pos, up) {
+            (None, true) => Some(last),
+            (None, false) => return,
+            (Some(0), true) => Some(0),
+            (Some(i), true) => Some(i - 1),
+            (Some(i), false) if i >= last => None,
+            (Some(i), false) => Some(i + 1),
+        };
+        self.history_pos = next;
+        let text = next.map(|i| self.history[i].clone()).unwrap_or_default();
+        self.command_input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
     }
 
     /// Native save dialog; the core writes the file.

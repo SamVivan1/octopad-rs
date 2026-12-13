@@ -575,6 +575,25 @@ impl OctoPadApp {
     ) -> impl IntoElement {
         let p = self.palette(cx);
         let lines = self.console.clone();
+        let paused = self.console_paused;
+        let ports = self.snapshot.usb_ports.clone();
+        let selected = self.snapshot.usb_selected.clone();
+        if !paused {
+            self.console_scroll.scroll_to_bottom();
+        }
+        let mut chips = Vec::new();
+        for name in &ports {
+            chips.push(
+                self.port_chip(
+                    format!("port-{name}"),
+                    name.clone(),
+                    selected.as_deref() == Some(name.as_str()),
+                    Some(name.clone()),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
         v_flex()
             .flex_1()
             .min_h_0()
@@ -600,11 +619,43 @@ impl OctoPadApp {
                             .unwrap_or_else(|| "No USB port".into()),
                     ))
                     .child(div().flex_1())
-                    .child(muted_text(&p, format!("{} lines", lines.len()))),
+                    .child(muted_text(&p, format!("{} lines", lines.len())))
+                    .child(self.small_button(
+                        "console-pause",
+                        if paused { "Resume" } else { "Pause" },
+                        cx,
+                        |app, cx| {
+                            app.console_paused = !app.console_paused;
+                            cx.notify();
+                        },
+                    ))
+                    .child(self.small_button("console-copy", "Copy", cx, |app, cx| {
+                        let text = app
+                            .console
+                            .iter()
+                            .map(|(_, line)| line.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }))
+                    .child(self.small_button("console-clear", "Clear", cx, |app, cx| {
+                        app.console.clear();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(muted_text(&p, "USB port"))
+                    .child(self.port_chip("port-any", "Any".into(), selected.is_none(), None, cx))
+                    .children(chips),
             )
             .child(
                 v_flex()
                     .id("console-log")
+                    .track_scroll(&self.console_scroll)
                     .flex_1()
                     .min_h_0()
                     .p_3()
@@ -626,10 +677,69 @@ impl OctoPadApp {
                             .child(line.clone())
                     })),
             )
-            .child(muted_text(
-                &p,
-                "The command box and live port selection land with the USB transport.",
-            ))
+            .child(
+                div()
+                    .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                        match event.keystroke.key.as_str() {
+                            "up" => app.recall_history(true, window, cx),
+                            "down" => app.recall_history(false, window, cx),
+                            _ => {}
+                        }
+                    }))
+                    .child(Input::new(&self.command_input)),
+            )
+    }
+
+    fn small_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        div()
+            .id(id)
+            .h(px(24.))
+            .px_2()
+            .flex()
+            .items_center()
+            .rounded_md()
+            .bg(p.card())
+            .text_color(p.text())
+            .border_1()
+            .border_color(p.border())
+            .text_xs()
+            .child(label)
+            .on_click(cx.listener(move |app, _, _, cx| on_click(app, cx)))
+    }
+
+    fn port_chip(
+        &self,
+        id: impl Into<ElementId>,
+        label: String,
+        active: bool,
+        port: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        div()
+            .id(id)
+            .h(px(24.))
+            .px_2()
+            .flex()
+            .items_center()
+            .rounded_md()
+            .bg(p.card())
+            .text_color(p.text())
+            .border_1()
+            .border_color(if active { p.accent() } else { p.border() })
+            .text_xs()
+            .child(label)
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.send(Command::SelectUsbPort { name: port.clone() });
+                cx.notify();
+            }))
     }
 
     // --------------------------------------------------------------- profiles

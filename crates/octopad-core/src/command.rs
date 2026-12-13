@@ -120,6 +120,11 @@ pub enum Command {
     },
     ReleaseUsb,
     ReconnectUsb,
+    /// Pin scanning to one port, or `None` for any. The port is still asked
+    /// `WHO` before it is used.
+    SelectUsbPort {
+        name: Option<String>,
+    },
     SyncFirmwareActions,
 
     // ---- Home Assistant --------------------------------------------------
@@ -180,6 +185,7 @@ impl Command {
             Self::RenameDevice { .. } => "renameDevice",
             Self::ReleaseUsb => "releaseUsb",
             Self::ReconnectUsb => "reconnectUsb",
+            Self::SelectUsbPort { .. } => "selectUsbPort",
             Self::SyncFirmwareActions => "syncFirmwareActions",
             Self::SetHaCredentials { .. } => "setHaCredentials",
             Self::TestHaConnection => "testHaConnection",

@@ -53,6 +53,11 @@ pub struct SerialManager {
     released: bool,
     next_scan: Option<Instant>,
     id_file: PathBuf,
+    /// Only this port is tried when set. It is still asked `WHO` first.
+    preferred: Option<String>,
+    /// Pad-capable ports seen at the last look.
+    available: Vec<String>,
+    next_refresh: Option<Instant>,
 }
 
 impl SerialManager {
@@ -65,7 +70,27 @@ impl SerialManager {
             released: false,
             next_scan: None,
             id_file,
+            preferred: None,
+            available: Vec::new(),
+            next_refresh: None,
         }
+    }
+
+    /// Ports seen at the last look, sorted by name.
+    pub fn available(&self) -> &[String] {
+        &self.available
+    }
+
+    pub fn preferred(&self) -> Option<&str> {
+        self.preferred.as_deref()
+    }
+
+    /// Restrict scanning to one port (`None` = any). Drops the current link
+    /// and looks again at the next poll; the port must still answer `WHO`.
+    pub fn select(&mut self, name: Option<String>) {
+        self.close();
+        self.preferred = name;
+        self.reconnect();
     }
 
     pub fn is_connected(&self) -> bool {
@@ -104,6 +129,10 @@ impl SerialManager {
 
     pub fn poll(&mut self, now: Instant) -> Vec<SerialEvent> {
         let mut events = Vec::new();
+        if self.link.is_some() && self.next_refresh.is_none_or(|due| now >= due) {
+            self.next_refresh = Some(now + SCAN_INTERVAL);
+            self.available = self.source.list().into_iter().map(|p| p.name).collect();
+        }
         if self.link.is_none() {
             if !self.released && self.next_scan.is_none_or(|due| now >= due) {
                 self.next_scan = Some(now + SCAN_INTERVAL);
@@ -116,7 +145,11 @@ impl SerialManager {
     }
 
     fn scan(&mut self, events: &mut Vec<SerialEvent>) {
-        let candidates = self.source.list();
+        let mut candidates = self.source.list();
+        self.available = candidates.iter().map(|port| port.name.clone()).collect();
+        if let Some(name) = &self.preferred {
+            candidates.retain(|port| &port.name == name);
+        }
         let source = &mut self.source;
         let Some((port, hello)) = self.picker.pick(&candidates, |p| source.probe(p)) else {
             return;
@@ -264,6 +297,27 @@ mod tests {
         );
         assert!(manager.is_connected());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "SN-COM4");
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn a_pinned_port_is_the_only_one_tried_and_still_probed() {
+        let (mut manager, world, mut now, file) = setup();
+        manager.poll(now);
+        assert_eq!(manager.available(), ["COM4", "COM5"]);
+
+        manager.select(Some("COM5".into()));
+        assert!(!manager.is_connected());
+        world.lock().unwrap().probes.clear();
+        assert!(manager.poll(now).is_empty(), "COM5 is not a pad");
+        assert_eq!(world.lock().unwrap().probes, ["COM5"]);
+
+        manager.select(None);
+        now += SCAN_INTERVAL;
+        let events = manager.poll(now);
+        assert!(
+            matches!(&events[..], [SerialEvent::Connected { port, .. }] if port.name == "COM4")
+        );
         let _ = std::fs::remove_file(file);
     }
 

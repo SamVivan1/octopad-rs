@@ -768,6 +768,15 @@ impl AppState {
             user_presets: self.user_presets.clone(),
             links: self.links.status(),
             serial: self.serial.clone(),
+            usb_ports: self
+                .serial_io
+                .as_ref()
+                .map(|manager| manager.available().to_vec())
+                .unwrap_or_default(),
+            usb_selected: self
+                .serial_io
+                .as_ref()
+                .and_then(|manager| manager.preferred().map(str::to_owned)),
             ble: self.ble.clone(),
             device: self.device.clone(),
             pad_synced: self.pad_synced,
@@ -1080,6 +1089,21 @@ impl AppState {
                 self.serial = TransportState::default();
                 self.links.set_connected(TransportLink::Wired, false);
                 events.push(Event::toast(Level::Info, "USB port released"));
+            }
+            Command::SelectUsbPort { name } => {
+                if let Some(manager) = self.serial_io.as_mut() {
+                    manager.select(name.clone());
+                }
+                self.serial = TransportState::default();
+                self.links.set_connected(TransportLink::Wired, false);
+                self.forget_device_if_unplugged();
+                events.push(Event::toast(
+                    Level::Info,
+                    match name {
+                        Some(name) => format!("Looking for the pad on {name}"),
+                        None => "Looking for the pad on any USB port".into(),
+                    },
+                ));
             }
             Command::ReconnectUsb => {
                 if let Some(manager) = self.serial_io.as_mut() {

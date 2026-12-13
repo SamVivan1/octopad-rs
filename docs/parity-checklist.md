@@ -39,7 +39,7 @@ Status: **done** = ported and covered by a test or visible in the window ·
 | Inspector with three trigger sections | done | `inspector`, `trigger_section` |
 | Save button reflects the dirty flag | done | header |
 | Status pills: USB, Bluetooth, input link | done | `pills` |
-| Console scrollback | partial | shows every line both ways with its link (M1-09); no command box, no port picker |
+| Console scrollback | done | command box with history, port picker, clear, pause, copy (M3-08) |
 | Collapsible sidebar | done | menu button |
 | Toast / failure banner | done | `message_bar` |
 | Tray icon and menu | planned | M3 |
