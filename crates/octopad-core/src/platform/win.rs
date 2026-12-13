@@ -10,17 +10,20 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY,
 };
 
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::{DEVICE_STATE_ACTIVE, IMMDevice};
 use windows::Win32::Media::Audio::{
     EDataFlow, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole, eRender,
 };
+use windows::Win32::System::Com::STGM_READ;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, w};
+use windows::core::{GUID, HSTRING, IUnknown, Interface, PCWSTR, w};
 
 use super::keys::{self, KeyEvent};
 use super::{mute_message, volume_message, volume_target};
@@ -60,6 +63,100 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
 
 fn on_path(exe: &str) -> bool {
     find_on_path(exe).is_some()
+}
+
+const CLSID_POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+const IID_POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+/// `SetDefaultEndpoint` is the 11th `IPolicyConfig` method: IUnknown's 3 + 10.
+const SET_DEFAULT_ENDPOINT: usize = 13;
+
+type SetDefaultEndpointFn = unsafe extern "system" fn(*mut std::ffi::c_void, PCWSTR, i32) -> i32;
+
+/// `IPolicyConfig` is undocumented and not in the `windows` crate, so it is
+/// called through its vtable, as the Python app does.
+fn set_default_output(device_id: &str) -> Result<(), String> {
+    // SAFETY: the vtable layout is that of IPolicyConfig (Windows 7+); the
+    // wide string outlives each call and the interface pointer is owned.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let unknown: IUnknown = CoCreateInstance(&CLSID_POLICY_CONFIG, None, CLSCTX_ALL)
+            .map_err(|err| format!("Cannot access the Windows audio policy service ({err})"))?;
+        let mut raw = std::ptr::null_mut();
+        unknown
+            .query(&IID_POLICY_CONFIG, &mut raw)
+            .ok()
+            .map_err(|err| format!("Cannot access the Windows audio policy service ({err})"))?;
+        let owner = IUnknown::from_raw(raw);
+        let vtable = *(raw as *const *const usize);
+        let set: SetDefaultEndpointFn = std::mem::transmute(*vtable.add(SET_DEFAULT_ENDPOINT));
+        let id = HSTRING::from(device_id);
+        let mut failure = None;
+        for role in 0..3 {
+            // eConsole, eMultimedia, eCommunications
+            let hr = set(raw, PCWSTR(id.as_ptr()), role);
+            if hr < 0 && failure.is_none() {
+                failure = Some(hr);
+            }
+        }
+        drop(owner);
+        match failure {
+            None => Ok(()),
+            Some(hr) => Err(format!("Audio output switch failed (0x{:08X})", hr as u32)),
+        }
+    }
+}
+
+fn device_id(device: &IMMDevice) -> Option<String> {
+    // SAFETY: GetId returns a CoTaskMem string we free after copying.
+    unsafe {
+        let id = device.GetId().ok()?;
+        let text = id.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(id.as_ptr() as _));
+        text
+    }
+}
+
+fn friendly_name(device: &IMMDevice) -> Option<String> {
+    // SAFETY: property store and value are owned by this scope.
+    unsafe {
+        let store = device.OpenPropertyStore(STGM_READ).ok()?;
+        let value = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
+        let text = value.to_string();
+        (!text.is_empty()).then_some(text)
+    }
+}
+
+/// Active render devices, default flagged.
+fn list_outputs() -> Option<Vec<AudioOutput>> {
+    // SAFETY: plain COM enumeration.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let default_id = enumerator
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .ok()
+            .and_then(|device| device_id(&device));
+        let devices = enumerator
+            .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
+            .ok()?;
+        let mut outputs = Vec::new();
+        for index in 0..devices.GetCount().ok()? {
+            let Ok(device) = devices.Item(index) else {
+                continue;
+            };
+            let Some(id) = device_id(&device) else {
+                continue;
+            };
+            let name = friendly_name(&device).unwrap_or_else(|| id.clone());
+            outputs.push(AudioOutput {
+                is_default: default_id.as_deref() == Some(id.as_str()),
+                id,
+                name,
+            });
+        }
+        Some(outputs)
+    }
 }
 
 pub struct WindowsSystem {
@@ -270,10 +367,16 @@ impl SystemActions for WindowsSystem {
         }
     }
     fn switch_output(&mut self, device_id: &str) -> ActionResult {
-        self.rest.switch_output(device_id)
+        if device_id.is_empty() {
+            return ActionResult::fail("No audio output id provided");
+        }
+        match set_default_output(device_id) {
+            Ok(()) => ActionResult::ok("Default audio output switched"),
+            Err(message) => ActionResult::fail(message),
+        }
     }
     fn outputs(&mut self) -> Vec<AudioOutput> {
-        self.rest.outputs()
+        list_outputs().unwrap_or_default()
     }
     fn script(&mut self, script: &str) -> ActionResult {
         self.rest.script(script)
@@ -313,6 +416,34 @@ mod launch_tests {
         let _ = Command::new("taskkill")
             .args(["/IM", "notepad.exe"])
             .output();
+    }
+}
+
+#[cfg(test)]
+mod output_hardware {
+    use super::*;
+
+    #[test]
+    #[ignore = "enumerates audio devices; re-selects the current default (no audible change)"]
+    fn lists_outputs_and_reselects_the_default() {
+        let mut system = WindowsSystem::new();
+        let outputs = system.outputs();
+        println!("{outputs:#?}");
+        let default = outputs
+            .iter()
+            .find(|o| o.is_default)
+            .expect("a default output");
+        assert!(
+            outputs
+                .iter()
+                .all(|o| !o.id.is_empty() && !o.name.is_empty())
+        );
+        let result = system.switch_output(&default.id);
+        assert!(result.ok, "{result:?}");
+        let after = system.outputs();
+        assert_eq!(after.iter().find(|o| o.is_default).unwrap().id, default.id);
+        let bad = system.switch_output("{0.0.0.00000000}.{does-not-exist}");
+        println!("bad id -> {bad:?}");
     }
 }
 
