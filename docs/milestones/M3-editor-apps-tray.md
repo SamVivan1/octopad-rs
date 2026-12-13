@@ -12,7 +12,7 @@ machine.
 | ID | Status | Owner | Updated | Task | Done when |
 |----|--------|-------|---------|------|-----------|
 | M3-01 | done | claude | 2026-12-14 | Label editing | the inspector label field writes through `SetLabel`, marks dirty, and the key card updates as you type |
-| M3-02 | todo | — | — | Action editor: per-trigger tabs | three tabs (Single/Double/Hold) list the slot's actions; add, remove, reorder, and edit kind + payload; every kind in M2 is selectable with the right fields |
+| M3-02 | done | claude | 2026-12-14 | Action editor: per-trigger tabs | three tabs (Single/Double/Hold) list the slot's actions; add, remove, reorder, and edit kind + payload; every kind in M2 is selectable with the right fields |
 | M3-03 | todo | — | — | Action kind forms | shortcut (modifier toggles + key picker), text, media, system preset (grouped Audio/System/Media), launch app, audio output, script, delay, HA (disabled until M4), host switch |
 | M3-04 | todo | — | — | Application scanner | Start Menu (per-user + machine) `.lnk`/`.exe` scan, cached in `Snapshot::apps`, launch by id; refresh on demand |
 | M3-05 | todo | — | — | Application picker | a filterable list with the scanned apps; choosing one fills the launch action |
@@ -48,3 +48,4 @@ machine.
 |------|------|--------|--------------|
 | 2026-12-13 | — | — | Milestone written, no code started |
 | 2026-12-14 | M3-01 | — | Inspector label is now a `gpui-component` `Input`: each change sends `SetLabel` (core marks dirty, key card re-renders from the snapshot); while the field has focus the snapshot never overwrites it, otherwise it follows the selected button. The app starts and renders it (8 s run, no panic); typing in the live window was not exercised by a human or a driver yet. Input widget comes from `gpui_kit::component::input` (already a dependency, no ADR needed) |
+| 2026-12-14 | M3-02 | — | Inspector has Single / Double / Hold tabs (count of real actions per tab); the active tab lists its actions with add, remove, reorder (existing commands) and a kind picker per row listing all 13 `Action::KINDS`; picking one sends `SetAction` with that kind's defaults. Tab and open-picker are widget state only. Payload fields of each kind are M3-03. Starts and renders (8 s run); clicks not exercised in the live window

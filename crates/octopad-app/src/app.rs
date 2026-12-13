@@ -10,7 +10,9 @@ use std::time::Duration;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, TitleBar, h_flex, v_flex};
 use gpui_kit::*;
-use octopad_core::{Command, Core, CoreOptions, Direction, Event, Level, Snapshot, Update};
+use octopad_core::{
+    Command, Core, CoreOptions, Direction, Event, Level, Snapshot, Trigger, Update,
+};
 
 use crate::pages::Page;
 use crate::theme::{Palette, palette};
@@ -25,6 +27,10 @@ pub struct OctoPadApp {
     /// The inspector's label field. Widget state only: the text it holds is
     /// sent as `SetLabel` and re-read from the snapshot.
     pub(crate) label_input: Entity<InputState>,
+    /// Which trigger tab the inspector shows (widget state).
+    pub(crate) trigger_tab: Trigger,
+    /// Which action row has its kind list open.
+    pub(crate) kind_menu: Option<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -81,6 +87,8 @@ impl OctoPadApp {
             console: Vec::new(),
             message: None,
             label_input,
+            trigger_tab: Trigger::Single,
+            kind_menu: None,
             _subscriptions: subscriptions,
         }
     }

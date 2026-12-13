@@ -239,6 +239,7 @@ impl OctoPadApp {
             .border_color(if selected { p.accent() } else { p.border() })
             .on_click(cx.listener(move |app, _, _, cx| {
                 app.send(Command::SelectButton { index: index as u8 });
+                app.kind_menu = None;
                 cx.notify();
             }))
             .child(
@@ -323,11 +324,45 @@ impl OctoPadApp {
                     )
                     .child(Input::new(&self.label_input)),
             )
-            .children(
-                Trigger::ALL
+            .child(self.trigger_tabs(cx))
+            .child(self.trigger_section(self.trigger_tab, cx))
+    }
+
+    /// Single / Double / Hold, each with how many real actions it holds.
+    fn trigger_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        h_flex()
+            .gap_1()
+            .children(Trigger::ALL.iter().map(|trigger| {
+                let trigger = *trigger;
+                let active = trigger == self.trigger_tab;
+                let count = self
+                    .snapshot
+                    .active_button
+                    .actions(trigger)
                     .iter()
-                    .map(|trigger| self.trigger_section(*trigger, cx).into_any_element()),
-            )
+                    .filter(|action| !action.is_none())
+                    .count();
+                div()
+                    .id(format!("tab-{}", trigger.as_str()))
+                    .flex_1()
+                    .py_1()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .border_1()
+                    .border_color(if active { p.accent() } else { p.border() })
+                    .bg(if active { p.card() } else { p.panel() })
+                    .text_color(if active { p.text() } else { p.muted() })
+                    .child(format!("{} · {count}", trigger.label()))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.trigger_tab = trigger;
+                        app.kind_menu = None;
+                        cx.notify();
+                    }))
+            }))
     }
 
     fn trigger_section(&self, trigger: Trigger, cx: &mut Context<Self>) -> impl IntoElement {
@@ -402,9 +437,26 @@ impl OctoPadApp {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_0()
-                    .child(div().text_xs().text_color(p.text()).child(kind_label))
-                    .child(muted_text(&p, summary)),
+                    .gap_1()
+                    .child(
+                        div()
+                            .id(format!("kind-{}-{index}", trigger.as_str()))
+                            .text_xs()
+                            .text_color(p.text())
+                            .child(format!("{kind_label} ▾"))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.kind_menu = if app.kind_menu == Some(index) {
+                                    None
+                                } else {
+                                    Some(index)
+                                };
+                                cx.notify();
+                            })),
+                    )
+                    .child(muted_text(&p, summary))
+                    .when(self.kind_menu == Some(index), |this| {
+                        this.child(self.kind_list(trigger, index, &action.kind, cx))
+                    }),
             )
             .child(self.row_button(
                 format!("up-{}-{index}", trigger.as_str()),
@@ -435,6 +487,42 @@ impl OctoPadApp {
                 Command::RemoveAction { trigger, index },
                 cx,
             ))
+    }
+
+    /// Every kind from the core, one per line; picking one replaces the action
+    /// with that kind's defaults.
+    fn kind_list(
+        &self,
+        trigger: Trigger,
+        index: usize,
+        current: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        v_flex()
+            .rounded_md()
+            .border_1()
+            .border_color(p.border())
+            .bg(p.panel())
+            .children(Action::KINDS.iter().map(|(id, label)| {
+                let id = *id;
+                div()
+                    .id(format!("pick-{}-{index}-{id}", trigger.as_str()))
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(if id == current { p.accent() } else { p.text() })
+                    .child(*label)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.send(Command::SetAction {
+                            trigger,
+                            index,
+                            action: octopad_core::config::default_action(id),
+                        });
+                        app.kind_menu = None;
+                        cx.notify();
+                    }))
+            }))
     }
 
     fn row_button(
