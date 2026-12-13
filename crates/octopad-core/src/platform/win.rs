@@ -2,6 +2,7 @@
 //! land in later M2 tasks and fail by saying so until then.
 
 use std::mem::size_of;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -17,6 +18,9 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::System::Shutdown::LockWorkStation;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::{HSTRING, w};
 
 use super::keys::{self, KeyEvent};
 use super::{mute_message, volume_message, volume_target};
@@ -40,10 +44,22 @@ fn speaker_volume() -> Option<IAudioEndpointVolume> {
     endpoint_volume(eRender)
 }
 
-/// Is `exe` found in a `PATH` directory?
+/// `name` (also tried with `.exe`) in a `PATH` directory.
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    if name.is_empty() || name.contains(['\\', '/']) {
+        return None;
+    }
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths).find_map(|dir| {
+        [name.to_string(), format!("{name}.exe")]
+            .iter()
+            .map(|file| dir.join(file))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
 fn on_path(exe: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(exe).is_file()))
+    find_on_path(exe).is_some()
 }
 
 pub struct WindowsSystem {
@@ -222,7 +238,36 @@ impl SystemActions for WindowsSystem {
         }
     }
     fn launch(&mut self, target: &str) -> ActionResult {
-        self.rest.launch(target)
+        let path = if Path::new(target).exists() {
+            PathBuf::from(target)
+        } else if let Some(found) = find_on_path(target) {
+            found
+        } else {
+            return ActionResult::fail(format!("Could not find or launch application: {target}"));
+        };
+        let name = path
+            .file_name()
+            .map_or_else(|| target.to_string(), |n| n.to_string_lossy().into_owned());
+        // SAFETY: valid NUL-terminated wide strings for the call's duration.
+        let code = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                &HSTRING::from(path.as_os_str()),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            )
+        };
+        // ShellExecute returns a value > 32 on success.
+        if code.0 as isize > 32 {
+            ActionResult::ok(format!("Launched {name}"))
+        } else {
+            ActionResult::fail(format!(
+                "Failed to launch {name}: shell error {}",
+                code.0 as isize
+            ))
+        }
     }
     fn switch_output(&mut self, device_id: &str) -> ActionResult {
         self.rest.switch_output(device_id)
@@ -232,6 +277,42 @@ impl SystemActions for WindowsSystem {
     }
     fn script(&mut self, script: &str) -> ActionResult {
         self.rest.script(script)
+    }
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_target_is_refused_by_name() {
+        let result = WindowsSystem::new().launch("definitely-not-an-app-xyz");
+        assert_eq!(
+            result,
+            ActionResult::fail("Could not find or launch application: definitely-not-an-app-xyz")
+        );
+    }
+
+    #[test]
+    fn path_lookup_finds_system_tools_with_or_without_extension() {
+        assert!(find_on_path("cmd").is_some());
+        assert!(find_on_path("cmd.exe").is_some());
+        assert!(
+            find_on_path("C:\\Windows\\cmd.exe").is_none(),
+            "paths are not names"
+        );
+        assert!(find_on_path("").is_none());
+    }
+
+    #[test]
+    #[ignore = "opens a real window (Notepad) and closes it again"]
+    fn launches_a_real_program() {
+        let result = WindowsSystem::new().launch("C:\\Windows\\System32\\notepad.exe");
+        assert_eq!(result, ActionResult::ok("Launched notepad.exe"));
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let _ = Command::new("taskkill")
+            .args(["/IM", "notepad.exe"])
+            .output();
     }
 }
 
