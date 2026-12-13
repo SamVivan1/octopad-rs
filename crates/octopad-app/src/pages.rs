@@ -28,7 +28,7 @@ fn card(p: &Palette) -> Div {
         .gap_3()
 }
 
-fn muted_text(p: &Palette, text: impl Into<SharedString>) -> impl IntoElement {
+pub(crate) fn muted_text(p: &Palette, text: impl Into<SharedString>) -> impl IntoElement {
     div().text_xs().text_color(p.muted()).child(text.into())
 }
 
@@ -809,13 +809,24 @@ impl OctoPadApp {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(self.action_button(
-                                "reset",
-                                "Reset to default",
-                                false,
-                                Command::ResetToDefault,
-                                cx,
-                            ))
+                            .child(
+                                div()
+                                    .id("reset")
+                                    .h(px(28.))
+                                    .px_3()
+                                    .flex()
+                                    .items_center()
+                                    .rounded_md()
+                                    .bg(p.card())
+                                    .text_color(p.text())
+                                    .border_1()
+                                    .border_color(p.border())
+                                    .text_sm()
+                                    .child("Reset to default")
+                                    .on_click(cx.listener(|app, _, _, cx| {
+                                        app.request(crate::app::Pending::Reset, cx);
+                                    })),
+                            )
                             .child(
                                 div()
                                     .id("import")

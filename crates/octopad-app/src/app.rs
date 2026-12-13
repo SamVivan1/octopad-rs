@@ -17,9 +17,25 @@ use octopad_core::{
     Command, Core, CoreOptions, Direction, Event, Level, Snapshot, Trigger, Update,
 };
 
-use crate::pages::Page;
+use crate::pages::{Page, muted_text};
 use crate::theme::{Palette, palette};
 use crate::tray::{Tray, TrayAction};
+
+/// What waits for the answer to "you have unsaved changes".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pending {
+    Quit,
+    Reset,
+}
+
+impl Pending {
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Quit => "quitting",
+            Self::Reset => "resetting",
+        }
+    }
+}
 
 pub struct OctoPadApp {
     core: Core,
@@ -49,6 +65,10 @@ pub struct OctoPadApp {
     pub(crate) console_scroll: ScrollHandle,
     /// `None` when the system gave no tray icon; closing then really closes.
     tray: Option<Tray>,
+    /// Set while the unsaved-changes prompt is open.
+    pub(crate) asking: Option<Pending>,
+    /// Waiting for a save to land before doing this.
+    saving_for: Option<Pending>,
     /// A second launch asking this window to show itself.
     wake: std::sync::mpsc::Receiver<()>,
     /// Set before a real quit so the close handler lets the window go.
@@ -161,6 +181,8 @@ impl OctoPadApp {
             console_paused: false,
             console_scroll: ScrollHandle::new(),
             tray,
+            asking: None,
+            saving_for: None,
             wake,
             quitting,
             _subscriptions: subscriptions,
@@ -208,6 +230,113 @@ impl OctoPadApp {
         .detach();
     }
 
+    /// Do `pending`, but ask first when there is something unsaved.
+    pub(crate) fn request(&mut self, pending: Pending, cx: &mut Context<Self>) {
+        if self.snapshot.dirty {
+            self.asking = Some(pending);
+            cx.notify();
+        } else {
+            self.run(pending, cx);
+        }
+    }
+
+    fn run(&mut self, pending: Pending, cx: &mut Context<Self>) {
+        self.asking = None;
+        match pending {
+            Pending::Quit => {
+                self.quitting.set(true);
+                cx.quit();
+            }
+            Pending::Reset => self.send(Command::ResetToDefault),
+        }
+        cx.notify();
+    }
+
+    fn answer(&mut self, save: Option<bool>, cx: &mut Context<Self>) {
+        let Some(pending) = self.asking.take() else {
+            return;
+        };
+        match save {
+            // Cancel
+            None => {}
+            Some(true) => {
+                self.saving_for = Some(pending);
+                self.send(Command::Save);
+            }
+            Some(false) => self.run(pending, cx),
+        }
+        cx.notify();
+    }
+
+    fn prompt(&self, pending: Pending, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let button = |id: &'static str, label: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .h(px(32.))
+                .px_4()
+                .flex()
+                .items_center()
+                .rounded_lg()
+                .bg(if primary { p.accent() } else { p.card() })
+                .text_color(if primary {
+                    p.color(p.accent_fg)
+                } else {
+                    p.text()
+                })
+                .border_1()
+                .border_color(p.border())
+                .child(label)
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui_kit::black().opacity(0.45))
+            .child(
+                v_flex()
+                    .w(px(420.))
+                    .p_4()
+                    .gap_3()
+                    .rounded_lg()
+                    .bg(p.panel())
+                    .border_1()
+                    .border_color(p.border())
+                    .child(div().text_lg().child("Unsaved changes"))
+                    .child(muted_text(
+                        &p,
+                        format!(
+                            "The profile has changes that are not saved. Save them before {}?",
+                            pending.verb()
+                        ),
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                button("ask-cancel", "Cancel", false)
+                                    .on_click(cx.listener(|app, _, _, cx| app.answer(None, cx))),
+                            )
+                            .child(
+                                button("ask-discard", "Don't save", false).on_click(
+                                    cx.listener(|app, _, _, cx| app.answer(Some(false), cx)),
+                                ),
+                            )
+                            .child(
+                                button("ask-save", "Save", true).on_click(
+                                    cx.listener(|app, _, _, cx| app.answer(Some(true), cx)),
+                                ),
+                            ),
+                    ),
+            )
+    }
+
     /// Run what was clicked in the tray menu.
     fn poll_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut actions = Vec::new();
@@ -224,8 +353,9 @@ impl OctoPadApp {
                     window.activate_window();
                 }
                 TrayAction::Quit => {
-                    self.quitting.set(true);
-                    cx.quit();
+                    crate::tray::set_visible(window, true);
+                    window.activate_window();
+                    self.request(Pending::Quit, cx);
                 }
                 TrayAction::Send(command) => self.send(command),
             }
@@ -298,6 +428,11 @@ impl OctoPadApp {
                     tray.sync(&snapshot);
                 }
                 self.snapshot = snapshot;
+                if !self.snapshot.dirty
+                    && let Some(pending) = self.saving_for.take()
+                {
+                    self.run(pending, cx);
+                }
             }
             Update::Event(event) => match event {
                 Event::Console { direction, line } => {
@@ -310,6 +445,8 @@ impl OctoPadApp {
                     self.message = Some((level, message));
                 }
                 Event::Failed { message } => {
+                    // The save failed: stay where we are instead of quitting.
+                    self.saving_for = None;
                     self.message = Some((Level::Error, message));
                 }
                 Event::Unsupported { command } => {
@@ -326,8 +463,7 @@ impl OctoPadApp {
                 // Running the press is the action engine's job (M2).
                 Event::ButtonPressed { .. } => {}
                 Event::Quit => {
-                    self.quitting.set(true);
-                    cx.quit();
+                    self.request(Pending::Quit, cx);
                 }
             },
         }
@@ -590,6 +726,9 @@ impl Render for OctoPadApp {
             ))
             .when(self.message.is_some(), |this| {
                 this.child(self.message_bar(cx))
+            })
+            .when(self.asking.is_some(), |this| {
+                this.child(self.prompt(self.asking.unwrap_or(Pending::Quit), cx))
             })
     }
 }
