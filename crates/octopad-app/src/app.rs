@@ -49,13 +49,19 @@ pub struct OctoPadApp {
     pub(crate) console_scroll: ScrollHandle,
     /// `None` when the system gave no tray icon; closing then really closes.
     tray: Option<Tray>,
+    /// A second launch asking this window to show itself.
+    wake: std::sync::mpsc::Receiver<()>,
     /// Set before a real quit so the close handler lets the window go.
     quitting: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl OctoPadApp {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        wake: std::sync::mpsc::Receiver<()>,
+    ) -> Self {
         // Follow the Windows light/dark appearance instead of hard-coding one.
         let mode = match window.appearance() {
             WindowAppearance::Light | WindowAppearance::VibrantLight => ThemeMode::Light,
@@ -155,6 +161,7 @@ impl OctoPadApp {
             console_paused: false,
             console_scroll: ScrollHandle::new(),
             tray,
+            wake,
             quitting,
             _subscriptions: subscriptions,
         }
@@ -203,10 +210,14 @@ impl OctoPadApp {
 
     /// Run what was clicked in the tray menu.
     fn poll_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tray) = self.tray.as_ref() else {
-            return;
-        };
-        for action in tray.poll() {
+        let mut actions = Vec::new();
+        while self.wake.try_recv().is_ok() {
+            actions.push(TrayAction::Show);
+        }
+        if let Some(tray) = self.tray.as_ref() {
+            actions.extend(tray.poll());
+        }
+        for action in actions {
             match action {
                 TrayAction::Show => {
                     crate::tray::set_visible(window, true);

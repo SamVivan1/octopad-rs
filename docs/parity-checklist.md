@@ -43,7 +43,7 @@ Status: **done** = ported and covered by a test or visible in the window ·
 | Collapsible sidebar | done | menu button |
 | Toast / failure banner | done | `message_bar` |
 | Tray icon and menu | done | `tray.rs`, ADR 0007 (M3-09) |
-| Single-instance activation | planned | M3 |
+| Single-instance activation | done | `single.rs` (M3-10) |
 
 ## Device links
 

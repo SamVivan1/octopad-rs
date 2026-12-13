@@ -7,6 +7,7 @@
 mod app;
 mod forms;
 mod pages;
+mod single;
 mod theme;
 mod tray;
 
@@ -21,7 +22,12 @@ fn main() {
         )
         .init();
 
-    application().with_assets(assets::Assets).run(|cx| {
+    // A second launch wakes the first and ends here.
+    let single::Role::First { guard, wake } = single::acquire(single::NAME) else {
+        return;
+    };
+
+    application().with_assets(assets::Assets).run(move |cx| {
         // Registers the theme, the component globals and the window
         // extensions; nothing styled renders before this call.
         init(cx);
@@ -37,8 +43,9 @@ fn main() {
         };
 
         open_window(options, cx, |window, cx| {
-            cx.new(|cx| app::OctoPadApp::new(window, cx))
+            cx.new(|cx| app::OctoPadApp::new(window, cx, wake))
         })
         .detach_and_log_err(cx);
     });
+    drop(guard);
 }
