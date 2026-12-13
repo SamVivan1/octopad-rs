@@ -8,6 +8,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::config::{MEDIA_KEYS, SYSTEM_ACTION_PRESETS};
+use octopad_core::snapshot::AppEntry;
 use octopad_core::{Action, Command, Trigger};
 use serde_json::{Value, json};
 
@@ -27,6 +28,20 @@ enum FieldKind {
     Text,
     Number,
 }
+
+/// Applications whose name contains every word of `query`, ignoring case.
+pub(crate) fn filter_apps<'a>(apps: &'a [AppEntry], query: &str) -> Vec<&'a AppEntry> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    apps.iter()
+        .filter(|app| {
+            let name = app.name.to_lowercase();
+            words.iter().all(|word| name.contains(word.as_str()))
+        })
+        .collect()
+}
+
+/// How many matches the picker shows at once.
+const PICKER_ROWS: usize = 8;
 
 fn note(p: &Palette, text: &'static str) -> impl IntoElement {
     div().text_xs().text_color(p.muted()).child(text)
@@ -285,8 +300,69 @@ impl OctoPadApp {
                     window,
                     cx,
                 );
+                let query = self.app_filter.read(cx).value().to_string();
+                let matches = filter_apps(&self.snapshot.apps, &query);
+                let total = matches.len();
+                let rows = matches
+                    .into_iter()
+                    .take(PICKER_ROWS)
+                    .map(|app| {
+                        let (path, name) = (app.id.clone(), app.name.clone());
+                        let chosen = action.str_field("desktopId") == path;
+                        div()
+                            .id(id(&format!("app-{path}")))
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .text_color(if chosen { p.accent() } else { p.text() })
+                            .child(app.name.clone())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                let (path, name) = (path.clone(), name.clone());
+                                app.edit_action(trigger, index, |action| {
+                                    action.fields.insert("desktopId".into(), json!(path));
+                                    action.fields.insert("appName".into(), json!(name));
+                                    true
+                                });
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    })
+                    .collect::<Vec<_>>();
+                let summary = if total > PICKER_ROWS {
+                    format!("{total} matches, showing {PICKER_ROWS}: type to narrow")
+                } else {
+                    format!("{total} applications")
+                };
+                let rescan = div()
+                    .id(id("rescan"))
+                    .text_xs()
+                    .text_color(p.accent())
+                    .child("Rescan Start Menu")
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.send(Command::RescanApps);
+                        cx.notify();
+                    }));
                 v_flex()
                     .gap_2()
+                    .child(self.field_row(
+                        "Pick an installed application",
+                        Input::new(&self.app_filter),
+                        cx,
+                    ))
+                    .child(
+                        v_flex()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(p.border())
+                            .bg(p.panel())
+                            .children(rows),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().text_xs().text_color(p.muted()).child(summary))
+                            .child(rescan),
+                    )
                     .child(self.field_row("Shortcut or program path", path, cx))
                     .child(self.field_row("Name shown on the key", name, cx))
                     .into_any_element()
@@ -433,6 +509,33 @@ mod tests {
     use super::*;
 
     // `use super::*` brings in gpui's own `test` attribute; ask for std's.
+    #[::core::prelude::v1::test]
+    fn the_picker_filters_by_every_word_ignoring_case() {
+        let apps: Vec<AppEntry> = [
+            "Visual Studio Code",
+            "Notepad",
+            "Notepad++",
+            "7-Zip File Manager",
+        ]
+        .iter()
+        .map(|name| AppEntry {
+            name: (*name).into(),
+            id: format!("C:\\{name}.lnk"),
+        })
+        .collect();
+        let names = |query: &str| -> Vec<&str> {
+            filter_apps(&apps, query)
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect()
+        };
+        assert_eq!(names("").len(), 4, "no query lists everything");
+        assert_eq!(names("note"), ["Notepad", "Notepad++"]);
+        assert_eq!(names("STUDIO code"), ["Visual Studio Code"]);
+        assert_eq!(names("zip manager"), ["7-Zip File Manager"]);
+        assert!(names("nothing like this").is_empty());
+    }
+
     #[::core::prelude::v1::test]
     fn text_fields_store_the_text_and_number_fields_store_a_number() {
         let mut action = Action::new("delay");

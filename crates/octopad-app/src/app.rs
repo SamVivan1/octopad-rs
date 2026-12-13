@@ -33,6 +33,8 @@ pub struct OctoPadApp {
     pub(crate) trigger_tab: Trigger,
     /// Which action row has its kind list open.
     pub(crate) kind_menu: Option<usize>,
+    /// The launch-app picker's filter box.
+    pub(crate) app_filter: Entity<InputState>,
     /// One text input per (trigger, row, field) of the open action forms.
     pub(crate) field_inputs: RefCell<HashMap<String, Entity<InputState>>>,
     pub(crate) field_subs: RefCell<Vec<Subscription>>,
@@ -74,15 +76,21 @@ impl OctoPadApp {
         .detach();
 
         let label_input = cx.new(|cx| InputState::new(window, cx).placeholder("Button label"));
-        let subscriptions =
-            vec![
-                cx.subscribe(&label_input, |app, input, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let text = input.read(cx).value().to_string();
-                        app.send(Command::SetLabel { text });
-                    }
-                }),
-            ];
+        let app_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter applications"));
+        let subscriptions = vec![
+            cx.subscribe(&app_filter, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&label_input, |app, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = input.read(cx).value().to_string();
+                    app.send(Command::SetLabel { text });
+                }
+            }),
+        ];
 
         Self {
             core,
@@ -94,6 +102,7 @@ impl OctoPadApp {
             label_input,
             trigger_tab: Trigger::Single,
             kind_menu: None,
+            app_filter,
             field_inputs: RefCell::new(HashMap::new()),
             field_subs: RefCell::new(Vec::new()),
             _subscriptions: subscriptions,
