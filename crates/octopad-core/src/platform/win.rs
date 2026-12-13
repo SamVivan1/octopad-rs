@@ -9,7 +9,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+use windows::Win32::Media::Audio::{
+    EDataFlow, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole, eRender,
+};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
@@ -19,17 +21,21 @@ use super::{mute_message, volume_message, volume_target};
 use crate::actions::{ActionResult, AudioOutput, SystemActions, UnsupportedPlatform};
 
 /// Endpoint volume of the default speakers; `None` when Core Audio is unusable.
-fn speaker_volume() -> Option<IAudioEndpointVolume> {
+fn endpoint_volume(flow: EDataFlow) -> Option<IAudioEndpointVolume> {
     // SAFETY: plain COM calls; initialisation is idempotent per thread.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        let device = enumerator.GetDefaultAudioEndpoint(flow, eConsole).ok()?;
         device
             .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
             .ok()
     }
+}
+
+fn speaker_volume() -> Option<IAudioEndpointVolume> {
+    endpoint_volume(eRender)
 }
 
 pub struct WindowsSystem {
@@ -163,7 +169,20 @@ impl SystemActions for WindowsSystem {
         }
     }
     fn toggle_mic(&mut self) -> ActionResult {
-        self.rest.toggle_mic()
+        let Some(endpoint) = endpoint_volume(eCapture) else {
+            return ActionResult::fail("Microphone control requires a default input device");
+        };
+        // SAFETY: `endpoint` is a live COM interface.
+        unsafe {
+            let muted = match endpoint.GetMute() {
+                Ok(flag) => flag.as_bool(),
+                Err(err) => return ActionResult::fail(format!("Microphone mute failed: {err}")),
+            };
+            match endpoint.SetMute(!muted, std::ptr::null()) {
+                Ok(()) => ActionResult::ok(mute_message(muted, "Microphone")),
+                Err(err) => ActionResult::fail(format!("Microphone mute failed: {err}")),
+            }
+        }
     }
     fn lock_screen(&mut self) -> ActionResult {
         self.rest.lock_screen()
@@ -224,6 +243,28 @@ mod audio_hardware {
                 .unwrap();
             endpoint.SetMute(muted, std::ptr::null()).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod mic_hardware {
+    use super::*;
+
+    #[test]
+    #[ignore = "toggles the real microphone mute twice"]
+    fn mic_mute_toggles_and_restores() {
+        let endpoint = endpoint_volume(eCapture).expect("default microphone");
+        // SAFETY: live COM interface.
+        let before = unsafe { endpoint.GetMute().unwrap().as_bool() };
+        let mut system = WindowsSystem::new();
+        let first = system.toggle_mic();
+        assert!(
+            first.ok && first.message == mute_message(before, "Microphone"),
+            "{first:?}"
+        );
+        assert_eq!(unsafe { endpoint.GetMute().unwrap().as_bool() }, !before);
+        assert!(system.toggle_mic().ok);
+        assert_eq!(unsafe { endpoint.GetMute().unwrap().as_bool() }, before);
     }
 }
 
