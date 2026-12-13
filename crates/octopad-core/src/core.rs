@@ -13,12 +13,14 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 
+use crate::actions::runner::{ActionRunner, Job};
 use crate::command::{Command, TimingField};
 use crate::config::{self, Action, Config, ModeId, Trigger, TriggerSlot, normalize_value};
 use crate::error::CoreError;
@@ -133,6 +135,9 @@ impl Core {
         let snapshot = Arc::new(Mutex::new(initial.clone()));
         let subscribers: Subscribers = Arc::new(Mutex::new(Vec::new()));
         let (command_tx, command_rx) = unbounded();
+        if options.hardware {
+            state.jobs = start_action_runner(&state, &command_tx, &subscribers);
+        }
 
         let worker_snapshot = snapshot.clone();
         let worker_subscribers = subscribers.clone();
@@ -229,6 +234,34 @@ impl Drop for Core {
     }
 }
 
+/// The thread that runs a press's actions; its answers go to the subscribers.
+fn start_action_runner(
+    state: &AppState,
+    commands: &Sender<Command>,
+    subscribers: &Subscribers,
+) -> Option<Sender<Job>> {
+    use crate::actions::pad::ChannelPad;
+    use crate::actions::{HomeAssistantNotReady, SystemActions};
+
+    #[cfg(windows)]
+    let system: Box<dyn SystemActions> = Box::new(crate::platform::win::WindowsSystem::new());
+    #[cfg(not(windows))]
+    let system: Box<dyn SystemActions> = Box::new(crate::actions::UnsupportedPlatform);
+
+    let report_to = subscribers.clone();
+    let runner = ActionRunner::spawn(
+        system,
+        Box::new(ChannelPad::new(
+            commands.clone(),
+            state.pad_connected.clone(),
+        )),
+        Box::new(HomeAssistantNotReady),
+        Arc::new(move |event| broadcast(&report_to, Update::Event(event))),
+    )
+    .ok()?;
+    runner.sender()
+}
+
 fn broadcast(subscribers: &Subscribers, update: Update) {
     let mut list = subscribers
         .lock()
@@ -240,6 +273,7 @@ fn publish(state: &AppState, shared: &Arc<Mutex<Arc<Snapshot>>>, subscribers: &S
     let mut guard = shared
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.refresh_flags();
     let next = state.snapshot();
     let mut compared = next.clone();
     compared.version = guard.version;
@@ -276,6 +310,10 @@ struct AppState {
     sync: Option<ActionSync>,
     ble_io: Option<BleHandle>,
     ble_initial: Arc<Mutex<Vec<String>>>,
+    /// Where a press's action list goes; the runner thread executes it.
+    jobs: Option<Sender<Job>>,
+    /// True while any link to the pad is up; read by the action runner.
+    pad_connected: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -316,7 +354,32 @@ impl AppState {
             sync: None,
             ble_io: None,
             ble_initial: Arc::new(Mutex::new(Vec::new())),
+            jobs: None,
+            pad_connected: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn refresh_flags(&self) {
+        self.pad_connected.store(
+            self.serial.connected || self.ble.connected,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// The saved actions bound to a press, as one job; none when it is unbound.
+    fn job_for(&self, press: &ButtonEvent) -> Option<Job> {
+        let button = self
+            .saved_config
+            .button_in_mode(press.mode, press.index as usize)?;
+        let actions: Vec<Action> = button
+            .actions(press.trigger)
+            .into_iter()
+            .filter(|action| !action.is_none())
+            .collect();
+        (!actions.is_empty()).then(|| Job {
+            label: format!("Button {} / {}", press.index + 1, press.trigger.as_str()),
+            actions,
+        })
     }
 
     /// What the pad hears right after a Bluetooth connection.
@@ -565,10 +628,19 @@ impl AppState {
         if !self.links.allows(link, &press) {
             return vec![info_console(format!("[IGNORED] {what}: duplicate"))];
         }
-        vec![
+        let mut events = vec![
             info_console(format!("[PRESS] {what}")),
             Event::ButtonPressed { link, press },
-        ]
+        ];
+        if let Some(job) = self.job_for(&press) {
+            let queued = self.jobs.as_ref().is_some_and(|tx| tx.send(job).is_ok());
+            if !queued {
+                events.push(Event::failed(
+                    "Actions cannot run: the action runner is not available",
+                ));
+            }
+        }
+        events
     }
 
     fn forget_device_if_unplugged(&mut self) {
@@ -1474,6 +1546,105 @@ mod tests {
             Event::Console { line, .. } if line.ends_with("duplicate"))));
     }
 
+    fn jobs_channel(state: &mut AppState) -> Receiver<Job> {
+        let (tx, rx) = unbounded();
+        state.jobs = Some(tx);
+        rx
+    }
+
+    fn bind(
+        state: &mut AppState,
+        mode: usize,
+        button: usize,
+        trigger: Trigger,
+        actions: Vec<Action>,
+    ) {
+        let target = state.saved_config.button_mut(mode, button).expect("button");
+        *target.slot_mut(trigger) = TriggerSlot::from_actions(actions);
+    }
+
+    #[test]
+    fn a_bound_press_queues_its_saved_actions_once() {
+        let mut state = state();
+        let jobs = jobs_channel(&mut state);
+        state.links.set_connected(TransportLink::Wired, true);
+        bind(
+            &mut state,
+            0,
+            2,
+            Trigger::Double,
+            vec![
+                Action::new("text").with("text", "hi"),
+                Action::none(),
+                Action::new("delay"),
+            ],
+        );
+        let line = "[DESKTOP] Button 3 -> DOUBLE";
+        state.on_line(TransportLink::Wired, line.into());
+        let job = jobs.try_recv().expect("a job");
+        assert_eq!(job.label, "Button 3 / double");
+        assert_eq!(job.actions.len(), 2, "none slots are not queued");
+        state.on_line(TransportLink::Wired, line.into());
+        assert!(jobs.try_recv().is_err(), "the duplicate queued nothing");
+    }
+
+    #[test]
+    fn unbound_ignored_and_other_mode_presses_queue_nothing() {
+        let mut state = state();
+        let jobs = jobs_channel(&mut state);
+        state.links.set_connected(TransportLink::Wired, true);
+        for button in 0..8 {
+            for trigger in Trigger::ALL {
+                bind(&mut state, 0, button, trigger, vec![Action::none()]);
+            }
+        }
+        bind(
+            &mut state,
+            1,
+            0,
+            Trigger::Single,
+            vec![Action::new("delay")],
+        );
+        for line in ["[DESKTOP] Button 1 -> SINGLE", "[DESKTOP] Button 8 -> HOLD"] {
+            state.on_line(TransportLink::Wired, line.into());
+        }
+        assert!(jobs.try_recv().is_err(), "desktop buttons are unbound");
+        state.on_line(TransportLink::Bluetooth, "[HA] Button 1 -> SINGLE".into());
+        assert!(jobs.try_recv().is_err(), "not the active link");
+        state.on_line(TransportLink::Wired, "[HA] Button 1 -> SINGLE".into());
+        assert_eq!(
+            jobs.try_recv().expect("the HA binding").label,
+            "Button 1 / single"
+        );
+    }
+
+    #[test]
+    fn a_press_whose_runner_is_gone_says_so() {
+        let mut state = state();
+        let jobs = jobs_channel(&mut state);
+        drop(jobs);
+        state.links.set_connected(TransportLink::Wired, true);
+        bind(
+            &mut state,
+            0,
+            0,
+            Trigger::Single,
+            vec![Action::new("delay")],
+        );
+        let events = state.on_line(TransportLink::Wired, "[DESKTOP] Button 1 -> SINGLE".into());
+        assert!(failed(&events).is_some_and(|m| m.contains("action runner")));
+    }
+
+    #[test]
+    fn the_pad_flag_follows_the_links() {
+        let mut state = state();
+        state.refresh_flags();
+        assert!(!state.pad_connected.load(Ordering::Relaxed));
+        state.serial.connected = true;
+        state.refresh_flags();
+        assert!(state.pad_connected.load(Ordering::Relaxed));
+    }
+
     #[test]
     fn a_press_with_no_link_up_is_ignored() {
         let mut state = state();
@@ -1509,6 +1680,58 @@ mod tests {
             }
         }
         assert_eq!(pressed, 1, "expected exactly one press");
+    }
+
+    /// Press any button on the pad within 40 s. Every button is bound to a
+    /// harmless `delay 0`, so the whole path runs: pad line -> link arbitration
+    /// -> job -> runner thread -> console line, exactly once.
+    #[test]
+    #[ignore = "needs a pad and a human pressing a button"]
+    fn hardware_press_runs_one_sequence() {
+        let tmp = dir("e2e");
+        let paths = CorePaths::at(&tmp);
+        let mut config = Config::default();
+        for mode in 0..config.modes.len() {
+            for button in 0..config.modes[mode].buttons.len() {
+                for trigger in Trigger::ALL {
+                    let target = config.button_mut(mode, button).unwrap().slot_mut(trigger);
+                    *target = TriggerSlot::from_actions(vec![
+                        Action::new("delay").with("seconds", 0),
+                        Action::new("delay").with("seconds", 0),
+                    ]);
+                }
+            }
+        }
+        storage::save_config(&paths, &config).unwrap();
+        let mut options = CoreOptions::at(&tmp);
+        options.hardware = true;
+        let core = Core::start(options);
+        let rx = core.subscribe();
+        let end = Instant::now() + Duration::from_secs(40);
+        let (mut pressed, mut steps, mut failures) = (0, 0, 0);
+        let mut quiet_until = None;
+        while Instant::now() < end {
+            if let Ok(Update::Event(event)) = rx.recv_timeout(Duration::from_millis(100)) {
+                println!("{event:?}");
+                match &event {
+                    Event::ButtonPressed { .. } => {
+                        pressed += 1;
+                        quiet_until.get_or_insert(Instant::now() + Duration::from_secs(2));
+                    }
+                    Event::Console { line, .. } if line.starts_with("[ACTION]") => steps += 1,
+                    Event::Failed { .. } => failures += 1,
+                    _ => {}
+                }
+            }
+            if quiet_until.is_some_and(|t| Instant::now() > t) {
+                break;
+            }
+        }
+        assert_eq!(
+            (pressed, steps, failures),
+            (1, 2, 0),
+            "one press, two steps, no failure"
+        );
     }
 
     use crate::protocol::Hello;

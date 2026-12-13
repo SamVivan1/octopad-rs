@@ -391,6 +391,7 @@ impl HomeAssistant for HomeAssistantNotReady {
 }
 
 pub mod pad;
+pub mod runner;
 
 #[cfg(test)]
 mod tests;
