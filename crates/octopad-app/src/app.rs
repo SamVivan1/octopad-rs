@@ -117,6 +117,39 @@ impl OctoPadApp {
         palette(cx.theme().mode)
     }
 
+    /// Native open dialog (GPUI's own, see ADR 0006). The core reads and
+    /// validates the file; cancelling does nothing, a dialog failure is shown.
+    pub(crate) fn pick_profile_to_import(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import profile".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = picked.await;
+            this.update(cx, |app, cx| {
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            app.send(Command::ImportProfileFile { path });
+                        }
+                    }
+                    Ok(Ok(None)) | Err(_) => {}
+                    Ok(Err(error)) => {
+                        app.message = Some((
+                            Level::Error,
+                            format!("Could not open the file dialog: {error}"),
+                        ));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
             Update::Snapshot(snapshot) => {

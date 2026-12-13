@@ -801,6 +801,23 @@ impl AppState {
         let _ = source;
     }
 
+    /// Validate `text` as a profile and apply it only when it is one; the
+    /// returned event names `label` (the file) either way.
+    fn import_text(&mut self, text: &str, label: &str) -> Event {
+        let value = match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(value) => value,
+            Err(error) => return Event::failed(format!("{label}: invalid JSON ({error})")),
+        };
+        match Config::from_value(&normalize_value(value)) {
+            Some(config) => {
+                self.replace_config(config, "import");
+                self.active_preset = None;
+                Event::toast(Level::Info, format!("Imported {label} - save to keep it"))
+            }
+            None => Event::failed(format!("{label}: not an OctoPad profile")),
+        }
+    }
+
     fn apply(&mut self, command: Command) -> Vec<Event> {
         let mut events = Vec::new();
         match command {
@@ -984,24 +1001,19 @@ impl AppState {
                 }
             }
             Command::ImportProfile { text } => {
-                match serde_json::from_str::<serde_json::Value>(&text) {
-                    Ok(value) => {
-                        let normalized = normalize_value(value);
-                        match Config::from_value(&normalized) {
-                            Some(config) => {
-                                self.replace_config(config, "import");
-                                self.active_preset = None;
-                                events.push(Event::toast(
-                                    Level::Info,
-                                    "Profile imported - save to keep it",
-                                ));
-                            }
-                            None => {
-                                events.push(Event::failed("That file is not an OctoPad profile"))
-                            }
-                        }
-                    }
-                    Err(error) => events.push(Event::failed(format!("Invalid JSON: {error}"))),
+                events.push(self.import_text(&text, "Profile"));
+            }
+            Command::ImportProfileFile { path } => {
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => events.push(self.import_text(&text, &name)),
+                    Err(error) => events.push(Event::failed(format!(
+                        "Could not read {}: {error}",
+                        path.display()
+                    ))),
                 }
             }
             Command::ExportProfile => {
@@ -1380,6 +1392,49 @@ mod tests {
         let snapshot = wait_for(&core, |snapshot| snapshot.active_button.label == "Imported");
         assert_eq!(snapshot.config.host_slot, 1);
         assert!(snapshot.dirty);
+    }
+
+    #[test]
+    fn importing_a_profile_file_applies_it_and_keeps_the_host_slot() {
+        let (core, dir) = start("import-file");
+        core.send(Command::SetHostSlot { slot: 1 });
+        wait_for(&core, |snapshot| snapshot.config.host_slot == 1);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("friend.json");
+        let profile = serde_json::json!({
+            "schemaVersion": 3,
+            "hostSlot": 0,
+            "modes": [
+                {"id": "desktop", "name": "Desktop Mode", "ledState": true, "buttons": [
+                    {"index": 0, "pin": 20, "label": "FromFile", "single": {"type": "text", "text": "hi"},
+                     "double": {"type": "none"}, "hold": {"type": "none"}}
+                ]},
+                {"id": "ha", "name": "Home Assistant Mode", "ledState": false, "buttons": []}
+            ]
+        });
+        std::fs::write(&path, profile.to_string()).unwrap();
+        core.send(Command::ImportProfileFile { path });
+        let snapshot = wait_for(&core, |snapshot| snapshot.active_button.label == "FromFile");
+        assert_eq!(snapshot.config.host_slot, 1);
+    }
+
+    #[test]
+    fn a_bad_profile_file_changes_nothing() {
+        let (core, dir) = start("import-bad");
+        let before = core.snapshot().active_button.label.clone();
+        std::fs::create_dir_all(&dir).unwrap();
+        let garbage = dir.join("garbage.json");
+        std::fs::write(&garbage, "not json").unwrap();
+        core.send(Command::ImportProfileFile { path: garbage });
+        core.send(Command::ImportProfileFile {
+            path: dir.join("missing.json"),
+        });
+        core.send(Command::SetLabel {
+            text: "Marker".into(),
+        });
+        let snapshot = wait_for(&core, |snapshot| snapshot.active_button.label == "Marker");
+        assert_ne!(before, "Marker");
+        assert_eq!(snapshot.config.modes.len(), 2);
     }
 
     #[test]

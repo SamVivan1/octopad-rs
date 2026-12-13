@@ -86,6 +86,11 @@ pub enum Command {
         /// Raw JSON text as picked by the user.
         text: String,
     },
+    /// Read, validate and apply a profile file chosen in the window's open
+    /// dialog. The core does the reading so the window never touches files.
+    ImportProfileFile {
+        path: std::path::PathBuf,
+    },
     ExportProfile,
 
     // ---- links and device ------------------------------------------------
@@ -160,6 +165,7 @@ impl Command {
             Self::ApplyUserPreset { .. } => "applyUserPreset",
             Self::DeleteUserPreset { .. } => "deleteUserPreset",
             Self::ImportProfile { .. } => "importProfile",
+            Self::ImportProfileFile { .. } => "importProfileFile",
             Self::ExportProfile => "exportProfile",
             Self::SetInputLink { .. } => "setInputLink",
             Self::SetLinkConnected { .. } => "setLinkConnected",

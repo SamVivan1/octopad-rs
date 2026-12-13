@@ -1,6 +1,6 @@
 # 0006 — File dialogs for import/export
 
-**Status:** open — decide in M3 before M3-06
+**Status:** accepted (2026-12-14)
 
 ## Context
 
@@ -26,5 +26,10 @@ has no file dialog. The Python app uses `QFileDialog`.
 
 ## Decision
 
-_Not decided._ Record the choice here, add the dependency note, and update
-[`../plan.md`](../plan.md)'s open questions when it is made.
+Use GPUI's own `cx.prompt_for_paths` (open) and `cx.prompt_for_new_path`
+(save). The original context was wrong: GPUI does have native file dialogs.
+They are native on Windows, add no dependency, and report cancel as
+`Ok(None)` and failure as `Err`, which meets all four criteria.
+
+The window only picks the path. The core reads, validates and writes it
+(`Command::ImportProfileFile`), so the window still touches no files.
