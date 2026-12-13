@@ -1,6 +1,7 @@
 //! Page bodies. Every value comes from the snapshot; every interaction is a
 //! [`Command`] sent to the core.
 
+use gpui_kit::component::input::Input;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::{Action, Command, Direction, InputLinkPolicy, TimingField, Trigger};
@@ -95,12 +96,28 @@ pub(crate) fn action_summary(action: &Action) -> String {
 }
 
 impl OctoPadApp {
+    /// Show the selected button's label in the field, unless the user is typing
+    /// in it (their text is what the core is about to echo back).
+    fn sync_label_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let label = self.snapshot.active_button.label.clone();
+        let typing = self
+            .label_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        if !typing && self.label_input.read(cx).value().as_ref() != label {
+            self.label_input
+                .update(cx, |input, cx| input.set_value(label, window, cx));
+        }
+    }
+
     // ---------------------------------------------------------------- buttons
     pub(crate) fn page_buttons(
         &self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.sync_label_input(window, cx);
         h_flex()
             .flex_1()
             .min_h_0()
@@ -304,12 +321,7 @@ impl OctoPadApp {
                                         button.pin
                                     ))),
                     )
-                    .child(
-                        div()
-                            .text_lg()
-                            .text_color(p.text())
-                            .child(button.label.clone()),
-                    ),
+                    .child(Input::new(&self.label_input)),
             )
             .children(
                 Trigger::ALL

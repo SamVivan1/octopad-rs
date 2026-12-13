@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, TitleBar, h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::{Command, Core, CoreOptions, Direction, Event, Level, Snapshot, Update};
@@ -21,6 +22,10 @@ pub struct OctoPadApp {
     pub(crate) sidebar_collapsed: bool,
     pub(crate) console: Vec<(Direction, String)>,
     pub(crate) message: Option<(Level, String)>,
+    /// The inspector's label field. Widget state only: the text it holds is
+    /// sent as `SetLabel` and re-read from the snapshot.
+    pub(crate) label_input: Entity<InputState>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl OctoPadApp {
@@ -57,6 +62,17 @@ impl OctoPadApp {
         })
         .detach();
 
+        let label_input = cx.new(|cx| InputState::new(window, cx).placeholder("Button label"));
+        let subscriptions =
+            vec![
+                cx.subscribe(&label_input, |app, input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let text = input.read(cx).value().to_string();
+                        app.send(Command::SetLabel { text });
+                    }
+                }),
+            ];
+
         Self {
             core,
             snapshot,
@@ -64,6 +80,8 @@ impl OctoPadApp {
             sidebar_collapsed: false,
             console: Vec::new(),
             message: None,
+            label_input,
+            _subscriptions: subscriptions,
         }
     }
 
