@@ -347,9 +347,42 @@ struct AppState {
     outputs_source: Box<dyn Fn() -> Vec<crate::actions::AudioOutput> + Send>,
     /// True while any link to the pad is up; read by the action runner.
     pad_connected: Arc<AtomicBool>,
+    /// The stored profile of the active user preset, read once, so "modified"
+    /// does not touch the disk on every snapshot.
+    preset_cache: std::cell::RefCell<Option<(String, serde_json::Value)>>,
+}
+
+/// The parts of a profile a preset stores: no preset name, host slot or mode.
+fn preset_body(config: &Config) -> serde_json::Value {
+    let mut value = config.to_value();
+    if let Some(object) = value.as_object_mut() {
+        for key in ["activePreset", "hostSlot", "activeModeIndex"] {
+            object.remove(key);
+        }
+    }
+    value
 }
 
 impl AppState {
+    /// True when the buttons no longer match the active user preset.
+    fn preset_modified(&self) -> bool {
+        let Some(name) = self.active_preset.as_ref() else {
+            return false;
+        };
+        let mut cache = self.preset_cache.borrow_mut();
+        if cache.as_ref().is_none_or(|(cached, _)| cached != name) {
+            *cache = storage::load_preset(&self.paths, name).map(|stored| {
+                let body = Config::from_value(&normalize_value(stored))
+                    .map(|config| preset_body(&config))
+                    .unwrap_or_default();
+                (name.clone(), body)
+            });
+        }
+        cache
+            .as_ref()
+            .is_some_and(|(_, stored)| *stored != preset_body(&self.config))
+    }
+
     fn new(paths: CorePaths, config: Config, app_version: String) -> Self {
         let user_presets = storage::list_presets(&paths);
         let mut active_preset = config.active_preset.clone();
@@ -394,6 +427,7 @@ impl AppState {
             apps_source: Box::new(Vec::new),
             outputs_source: Box::new(Vec::new),
             pad_connected: Arc::new(AtomicBool::new(false)),
+            preset_cache: std::cell::RefCell::new(None),
         }
     }
 
@@ -765,6 +799,7 @@ impl AppState {
             active_button,
             dirty: self.dirty,
             active_preset: self.active_preset.clone(),
+            preset_modified: self.preset_modified(),
             user_presets: self.user_presets.clone(),
             links: self.links.status(),
             serial: self.serial.clone(),
@@ -972,6 +1007,7 @@ impl AppState {
                 }
                 match storage::save_preset(&self.paths, &preset_name, &snapshot) {
                     Ok(()) => {
+                        *self.preset_cache.borrow_mut() = None;
                         self.active_preset = Some(preset_name.clone());
                         self.config.active_preset = Some(preset_name);
                         if let Err(error) = storage::save_config(&self.paths, &self.config) {
@@ -1001,6 +1037,7 @@ impl AppState {
             },
             Command::DeleteUserPreset { name } => {
                 if storage::delete_preset(&self.paths, &name) {
+                    *self.preset_cache.borrow_mut() = None;
                     self.user_presets = storage::list_presets(&self.paths);
                     if self.active_preset.as_deref() == Some(name.as_str()) {
                         self.active_preset = None;
@@ -1407,6 +1444,32 @@ mod tests {
             snapshot.active_button.label == "Preset Key"
         });
         assert_eq!(snapshot.active_button.label, "Preset Key");
+    }
+
+    #[test]
+    fn an_edited_user_preset_is_marked_modified_until_saved_again() {
+        let (core, _dir) = start("preset-modified");
+        core.send(Command::SavePreset {
+            name: "Work".into(),
+            overwrite: false,
+        });
+        let snapshot = wait_for(&core, |s| s.active_preset.is_some());
+        assert!(!snapshot.preset_modified);
+
+        core.send(Command::SetLabel {
+            text: "Edited".into(),
+        });
+        wait_for(&core, |s| {
+            s.active_button.label == "Edited" && s.preset_modified
+        });
+
+        core.send(Command::SavePreset {
+            name: String::new(),
+            overwrite: true,
+        });
+        wait_for(&core, |s| {
+            !s.preset_modified && s.active_button.label == "Edited"
+        });
     }
 
     #[test]

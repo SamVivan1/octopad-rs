@@ -19,7 +19,7 @@ Status: **done** = ported and covered by a test or visible in the window ·
 | Dirty flag ignores mode, preset and host slot | done | `Config::signature_eq` |
 | Factory layout and labels | done | `config::default_config` |
 | Built-in presets (3) | done | `config::BUILT_IN_PRESETS` |
-| Save / apply / delete user presets (slugged) | done | `storage`, `Command::*Preset` |
+| Save / apply / delete user presets (slugged) | done | `storage`, `Command::*Preset`; confirmations and modified marker (M3-12) |
 | Import / export a profile | done | native open and save dialogs (M3-06, M3-07); exported JSON is the same shape the Python app reads |
 | Edit a label | partial | `Command::SetLabel` works; the window has no text field yet |
 | Add / remove / reorder actions | done | `AddAction`, `RemoveAction`, `MoveAction` + tests |

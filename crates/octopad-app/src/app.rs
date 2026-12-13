@@ -22,17 +22,23 @@ use crate::theme::{Palette, palette};
 use crate::tray::{Tray, TrayAction};
 
 /// What waits for the answer to "you have unsaved changes".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Pending {
     Quit,
     Reset,
+    ApplyBuiltIn(String),
+    ApplyUser(String),
+    /// Always asks: deleting a preset cannot be undone.
+    DeleteUser(String),
 }
 
 impl Pending {
-    fn verb(self) -> &'static str {
+    fn verb(&self) -> &'static str {
         match self {
             Self::Quit => "quitting",
             Self::Reset => "resetting",
+            Self::ApplyBuiltIn(_) | Self::ApplyUser(_) => "applying a preset",
+            Self::DeleteUser(_) => "deleting",
         }
     }
 }
@@ -232,7 +238,7 @@ impl OctoPadApp {
 
     /// Do `pending`, but ask first when there is something unsaved.
     pub(crate) fn request(&mut self, pending: Pending, cx: &mut Context<Self>) {
-        if self.snapshot.dirty {
+        if self.snapshot.dirty || matches!(pending, Pending::DeleteUser(_)) {
             self.asking = Some(pending);
             cx.notify();
         } else {
@@ -248,6 +254,9 @@ impl OctoPadApp {
                 cx.quit();
             }
             Pending::Reset => self.send(Command::ResetToDefault),
+            Pending::ApplyBuiltIn(id) => self.send(Command::ApplyBuiltInPreset { id }),
+            Pending::ApplyUser(name) => self.send(Command::ApplyUserPreset { name }),
+            Pending::DeleteUser(name) => self.send(Command::DeleteUserPreset { name }),
         }
         cx.notify();
     }
@@ -259,6 +268,7 @@ impl OctoPadApp {
         match save {
             // Cancel
             None => {}
+            Some(true) if matches!(pending, Pending::DeleteUser(_)) => self.run(pending, cx),
             Some(true) => {
                 self.saving_for = Some(pending);
                 self.send(Command::Save);
@@ -270,6 +280,7 @@ impl OctoPadApp {
 
     fn prompt(&self, pending: Pending, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
+        let is_delete = matches!(pending, Pending::DeleteUser(_));
         let button = |id: &'static str, label: &'static str, primary: bool| {
             div()
                 .id(id)
@@ -307,13 +318,21 @@ impl OctoPadApp {
                     .bg(p.panel())
                     .border_1()
                     .border_color(p.border())
-                    .child(div().text_lg().child("Unsaved changes"))
+                    .child(div().text_lg().child(match &pending {
+                        Pending::DeleteUser(_) => "Delete preset",
+                        _ => "Unsaved changes",
+                    }))
                     .child(muted_text(
                         &p,
-                        format!(
-                            "The profile has changes that are not saved. Save them before {}?",
-                            pending.verb()
-                        ),
+                        match &pending {
+                            Pending::DeleteUser(name) => {
+                                format!("Delete the preset '{name}'? This cannot be undone.")
+                            }
+                            _ => format!(
+                                "The profile has changes that are not saved. Save them before {}?",
+                                pending.verb()
+                            ),
+                        },
                     ))
                     .child(
                         h_flex()
@@ -324,15 +343,18 @@ impl OctoPadApp {
                                     .on_click(cx.listener(|app, _, _, cx| app.answer(None, cx))),
                             )
                             .child(
-                                button("ask-discard", "Don't save", false).on_click(
-                                    cx.listener(|app, _, _, cx| app.answer(Some(false), cx)),
-                                ),
+                                button(
+                                    "ask-discard",
+                                    if is_delete { "Delete" } else { "Don't save" },
+                                    is_delete,
+                                )
+                                .on_click(cx.listener(|app, _, _, cx| app.answer(Some(false), cx))),
                             )
-                            .child(
-                                button("ask-save", "Save", true).on_click(
+                            .when(!is_delete, |this| {
+                                this.child(button("ask-save", "Save", true).on_click(
                                     cx.listener(|app, _, _, cx| app.answer(Some(true), cx)),
-                                ),
-                            ),
+                                ))
+                            }),
                     ),
             )
     }
@@ -728,7 +750,7 @@ impl Render for OctoPadApp {
                 this.child(self.message_bar(cx))
             })
             .when(self.asking.is_some(), |this| {
-                this.child(self.prompt(self.asking.unwrap_or(Pending::Quit), cx))
+                this.child(self.prompt(self.asking.clone().unwrap_or(Pending::Quit), cx))
             })
     }
 }

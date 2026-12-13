@@ -692,7 +692,7 @@ impl OctoPadApp {
 
     fn small_button(
         &self,
-        id: &'static str,
+        id: impl Into<ElementId>,
         label: &'static str,
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
@@ -885,6 +885,7 @@ impl OctoPadApp {
         let p = self.palette(cx);
         let active = self.snapshot.active_preset.as_deref() == user_preset.as_deref()
             && user_preset.is_some();
+        let modified = active && self.snapshot.preset_modified;
         h_flex()
             .items_center()
             .gap_2()
@@ -898,29 +899,40 @@ impl OctoPadApp {
                     .flex_1()
                     .min_w_0()
                     .gap_0()
-                    .child(div().text_sm().text_color(p.text()).child(name))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().text_sm().text_color(p.text()).child(name))
+                            .when(active, |this| {
+                                this.child(pill(
+                                    &p,
+                                    if modified { p.warn } else { p.ok },
+                                    if modified { "Modified" } else { "Active" },
+                                ))
+                            }),
+                    )
                     .child(muted_text(&p, description)),
             )
-            .child({
-                let command = match &user_preset {
-                    Some(name) => Command::ApplyUserPreset { name: name.clone() },
-                    None => Command::ApplyBuiltInPreset { id: id.clone() },
-                };
-                self.action_button(format!("apply-{id}"), "Apply", false, command, cx)
-                    .into_any_element()
-            })
+            .child(self.small_button(format!("apply-{id}"), "Apply", cx, {
+                let user_preset = user_preset.clone();
+                let id = id.clone();
+                move |app, cx| {
+                    let pending = match &user_preset {
+                        Some(name) => crate::app::Pending::ApplyUser(name.clone()),
+                        None => crate::app::Pending::ApplyBuiltIn(id.clone()),
+                    };
+                    app.request(pending, cx);
+                }
+            }))
             .when(user_preset.is_some(), |this| {
                 let name = user_preset.clone().unwrap_or_default();
-                this.child(
-                    self.action_button(
-                        format!("delete-{name}"),
-                        "Delete",
-                        false,
-                        Command::DeleteUserPreset { name },
-                        cx,
-                    )
-                    .into_any_element(),
-                )
+                this.child(self.small_button(
+                    format!("delete-{name}"),
+                    "Delete",
+                    cx,
+                    move |app, cx| app.request(crate::app::Pending::DeleteUser(name.clone()), cx),
+                ))
             })
     }
 

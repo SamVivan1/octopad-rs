@@ -91,6 +91,8 @@ pub struct Snapshot {
     pub active_button: Button,
     pub dirty: bool,
     pub active_preset: Option<String>,
+    /// The buttons differ from the stored active preset.
+    pub preset_modified: bool,
     pub user_presets: Vec<String>,
     pub links: LinkStatus,
     pub serial: TransportState,
@@ -124,6 +126,7 @@ impl Default for Snapshot {
             active_button,
             dirty: false,
             active_preset: None,
+            preset_modified: false,
             user_presets: Vec::new(),
             links: LinkStatus::default(),
             serial: TransportState::default(),
