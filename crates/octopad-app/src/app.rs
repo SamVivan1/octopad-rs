@@ -21,6 +21,9 @@ use crate::pages::{Page, muted_text};
 use crate::theme::{Palette, palette};
 use crate::tray::{Tray, TrayAction};
 
+/// What a menu entry does when chosen.
+type MenuAction = Box<dyn Fn(&mut OctoPadApp, &mut Context<OctoPadApp>)>;
+
 /// What waits for the answer to "you have unsaved changes".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Pending {
@@ -59,6 +62,8 @@ pub struct OctoPadApp {
     pub(crate) preset_input: Entity<InputState>,
     /// Started with `--hidden`: go to the tray once the window exists.
     start_hidden: bool,
+    /// The Menu dropdown (the Python window's Menu) is open.
+    pub(crate) menu_open: bool,
     window_title: String,
     /// The inspector's label field. Widget state only: the text it holds is
     /// sent as `SetLabel` and re-read from the snapshot.
@@ -218,6 +223,7 @@ impl OctoPadApp {
             message_at: None,
             rename_input,
             preset_input,
+            menu_open: false,
             start_hidden: std::env::args().any(|arg| arg == "--hidden"),
             window_title: String::new(),
             label_input,
@@ -582,6 +588,7 @@ impl OctoPadApp {
                 .border_b_1()
                 .border_color(p.border())
                 .child(self.menu_button(cx))
+                .child(self.file_menu_button(cx))
                 .child(
                     v_flex()
                         .gap_0()
@@ -622,6 +629,112 @@ impl OctoPadApp {
                 app.sidebar_collapsed = !collapsed;
                 cx.notify();
             }))
+    }
+
+    fn file_menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        div()
+            .id("file-menu")
+            .h(px(32.))
+            .px_3()
+            .flex()
+            .items_center()
+            .rounded_lg()
+            .bg(if self.menu_open { p.accent() } else { p.card() })
+            .text_color(if self.menu_open {
+                p.color(p.accent_fg)
+            } else {
+                p.text()
+            })
+            .border_1()
+            .border_color(p.border())
+            .text_sm()
+            .child("Menu")
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.menu_open = !app.menu_open;
+                cx.notify();
+            }))
+    }
+
+    /// The Python window's Menu: Save, Save as preset, Profiles, Built-in
+    /// presets, About. Every entry does what its page button does.
+    fn menu_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let entry = |id: String, label: String, on_click: MenuAction| {
+            div()
+                .id(id)
+                .h(px(30.))
+                .px_3()
+                .flex()
+                .items_center()
+                .rounded_md()
+                .text_sm()
+                .text_color(p.text())
+                .hover(|style| style.bg(p.card()))
+                .child(label)
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.menu_open = false;
+                    on_click(app, cx);
+                    cx.notify();
+                }))
+        };
+        let heading = |text: &'static str| {
+            div()
+                .px_3()
+                .pt_2()
+                .text_xs()
+                .text_color(p.muted())
+                .child(text)
+        };
+        let mut panel = v_flex()
+            .absolute()
+            .top(px(58.))
+            .left(px(12.))
+            .w(px(260.))
+            .p_1()
+            .gap_0()
+            .rounded_lg()
+            .bg(p.panel())
+            .border_1()
+            .border_color(p.border())
+            .occlude()
+            .child(entry(
+                "menu-save".into(),
+                "Save".into(),
+                Box::new(|app, _| app.send(Command::Save)),
+            ))
+            .child(entry(
+                "menu-save-preset".into(),
+                "Save as Preset…".into(),
+                Box::new(|app, _| app.page = Page::Profiles),
+            ))
+            .child(heading("Profiles"))
+            .child(entry(
+                "menu-import".into(),
+                "Import Profile…".into(),
+                Box::new(|app, cx| app.pick_profile_to_import(cx)),
+            ))
+            .child(entry(
+                "menu-export".into(),
+                "Export Profile…".into(),
+                Box::new(|app, cx| app.pick_profile_to_export(cx)),
+            ))
+            .child(heading("Built-in Presets"));
+        for (id, name, _) in octopad_core::config::BUILT_IN_PRESETS.iter() {
+            let id = id.to_string();
+            panel = panel.child(entry(
+                format!("menu-preset-{id}"),
+                name.to_string(),
+                Box::new(move |app, cx| app.request(Pending::ApplyBuiltIn(id.clone()), cx)),
+            ));
+        }
+        panel
+            .child(div().h(px(1.)).my_1().bg(p.border()))
+            .child(entry(
+                "menu-about".into(),
+                "About OctoPad".into(),
+                Box::new(|app, _| app.page = Page::Settings),
+            ))
     }
 
     fn save_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -839,6 +952,21 @@ impl Render for OctoPadApp {
                     Page::Updates => self.page_updates(window, cx).into_any_element(),
                 }),
             ))
+            .when(self.menu_open, |this| {
+                this.child(
+                    div()
+                        .id("menu-backdrop")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.menu_open = false;
+                            cx.notify();
+                        })),
+                )
+                .child(self.menu_panel(cx))
+            })
             .when(self.message.is_some(), |this| {
                 this.child(self.message_bar(cx))
             })

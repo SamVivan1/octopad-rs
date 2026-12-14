@@ -115,7 +115,7 @@ impl Core {
         let mut state = AppState::new(paths, loaded.config, app_version);
         if options.hardware {
             state.serial_io = Some(SerialManager::new(
-                Box::new(SystemPorts),
+                Box::new(SystemPorts::default()),
                 state.paths.pad_id_file(),
             ));
             state.refresh_ble_initial();

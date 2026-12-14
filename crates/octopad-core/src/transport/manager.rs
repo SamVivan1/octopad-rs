@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use crate::protocol::Hello;
 
-use super::serial::{PortInfo, PortPicker, SerialLink, list_ports, probe_port, remember_pad};
+use super::serial::{
+    PortInfo, PortPicker, SerialLink, list_ports, probe_port_checked, remember_pad,
+};
 use super::{Link, TransportError};
 
 /// How often a missing pad is looked for.
@@ -17,10 +19,17 @@ const MAX_LINES_PER_POLL: usize = 32;
 pub trait PortSource: Send {
     fn list(&mut self) -> Vec<PortInfo>;
     fn probe(&mut self, port: &PortInfo) -> Option<Hello>;
+    /// Ports the last probes could not open, with the system's reason.
+    fn take_open_failures(&mut self) -> Vec<(String, String)> {
+        Vec::new()
+    }
     fn open(&mut self, port: &PortInfo) -> Result<Box<dyn Link>, TransportError>;
 }
 
-pub struct SystemPorts;
+#[derive(Default)]
+pub struct SystemPorts {
+    failures: Vec<(String, String)>,
+}
 
 impl PortSource for SystemPorts {
     fn list(&mut self) -> Vec<PortInfo> {
@@ -28,7 +37,17 @@ impl PortSource for SystemPorts {
     }
 
     fn probe(&mut self, port: &PortInfo) -> Option<Hello> {
-        probe_port(port)
+        match probe_port_checked(port) {
+            Ok(hello) => hello,
+            Err(error) => {
+                self.failures.push((port.name.clone(), error.to_string()));
+                None
+            }
+        }
+    }
+
+    fn take_open_failures(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.failures)
     }
 
     fn open(&mut self, port: &PortInfo) -> Result<Box<dyn Link>, TransportError> {
@@ -40,8 +59,18 @@ impl PortSource for SystemPorts {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SerialEvent {
-    Connected { port: PortInfo, hello: Hello },
-    Disconnected { reason: String },
+    Connected {
+        port: PortInfo,
+        hello: Hello,
+    },
+    Disconnected {
+        reason: String,
+    },
+    /// A pad-capable port exists but cannot be opened, usually because another
+    /// program (the other OctoPad app) holds it.
+    Blocked {
+        reason: String,
+    },
     Line(String),
 }
 
@@ -58,6 +87,8 @@ pub struct SerialManager {
     /// Pad-capable ports seen at the last look.
     available: Vec<String>,
     next_refresh: Option<Instant>,
+    /// The last blocked message sent, so it is not repeated every scan.
+    last_blocked: Option<String>,
 }
 
 impl SerialManager {
@@ -73,6 +104,7 @@ impl SerialManager {
             preferred: None,
             available: Vec::new(),
             next_refresh: None,
+            last_blocked: None,
         }
     }
 
@@ -156,9 +188,24 @@ impl SerialManager {
             candidates.retain(|port| &port.name == name);
         }
         let source = &mut self.source;
-        let Some((port, hello)) = self.picker.pick(&candidates, |p| source.probe(p)) else {
+        let picked = self.picker.pick(&candidates, |p| source.probe(p));
+        let failures = self.source.take_open_failures();
+        for (name, _) in &failures {
+            self.picker.forgive(name);
+        }
+        let Some((port, hello)) = picked else {
+            if let Some((name, why)) = failures.first() {
+                let reason = format!(
+                    "{name} cannot be opened ({why}); another program, such as the other OctoPad app, may be using it"
+                );
+                if self.last_blocked.as_deref() != Some(&reason) {
+                    self.last_blocked = Some(reason.clone());
+                    events.push(SerialEvent::Blocked { reason });
+                }
+            }
             return;
         };
+        self.last_blocked = None;
         match self.source.open(&port) {
             Ok(link) => {
                 let _ = remember_pad(&port, &self.id_file);
@@ -214,6 +261,8 @@ mod tests {
 
     #[derive(Default)]
     struct World {
+        blocked: Vec<String>,
+        failures: Vec<(String, String)>,
         ports: Vec<PortInfo>,
         pad_on: Option<String>,
         lines: VecDeque<String>,
@@ -234,10 +283,19 @@ mod tests {
         fn probe(&mut self, port: &PortInfo) -> Option<Hello> {
             let mut world = self.0.lock().unwrap();
             world.probes.push(port.name.clone());
+            if world.blocked.contains(&port.name) {
+                world
+                    .failures
+                    .push((port.name.clone(), "Access is denied.".into()));
+                return None;
+            }
             (world.pad_on.as_deref() == Some(&port.name)).then(|| Hello {
                 name: "Pad".into(),
                 version: "2.9.0".into(),
             })
+        }
+        fn take_open_failures(&mut self) -> Vec<(String, String)> {
+            std::mem::take(&mut self.0.lock().unwrap().failures)
         }
         fn open(&mut self, _: &PortInfo) -> Result<Box<dyn Link>, TransportError> {
             let mut world = self.0.lock().unwrap();
@@ -291,6 +349,37 @@ mod tests {
         ));
         let manager = SerialManager::new(Box::new(Source(world.clone())), file.clone());
         (manager, world, Instant::now(), file)
+    }
+
+    #[test]
+    fn a_port_another_program_holds_is_reported_once_and_tried_again() {
+        let (mut manager, world, now, _file) = setup();
+        world.lock().unwrap().blocked = vec!["COM4".into()];
+        let first = manager.poll(now);
+        assert!(
+            matches!(&first[..], [SerialEvent::Blocked { reason }] if reason.contains("COM4") && reason.contains("another program")),
+            "{first:?}"
+        );
+        // Not repeated, and never given up on: later scans still try it.
+        for step in 1..=5u32 {
+            let events = manager.poll(now + SCAN_INTERVAL * step);
+            assert!(events.is_empty(), "{events:?}");
+        }
+        let tries = world
+            .lock()
+            .unwrap()
+            .probes
+            .iter()
+            .filter(|p| *p == "COM4")
+            .count();
+        assert!(tries >= 6, "{tries}");
+        // The other program lets go: the pad connects.
+        world.lock().unwrap().blocked.clear();
+        let events = manager.poll(now + SCAN_INTERVAL * 7);
+        assert!(
+            matches!(&events[..], [SerialEvent::Connected { .. }]),
+            "{events:?}"
+        );
     }
 
     #[test]

@@ -303,6 +303,14 @@ impl AppState {
                         events.push(self.fail_sync("USB disconnected".into()));
                     }
                 }
+                SerialEvent::Blocked { reason } => {
+                    self.serial = TransportState {
+                        connected: false,
+                        detail: Some(reason.clone()),
+                    };
+                    events.push(info_console(format!("[USB] {reason}")));
+                    events.push(Event::toast(Level::Warning, reason));
+                }
                 SerialEvent::Line(line) => {
                     events.extend(self.on_line(TransportLink::Wired, line));
                 }

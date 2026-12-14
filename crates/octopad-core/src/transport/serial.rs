@@ -148,10 +148,16 @@ impl SerialLink {
 
 /// Open `info`, ask `WHO`, close again. `None` for anything that is not a pad.
 pub fn probe_port(info: &PortInfo) -> Option<Hello> {
-    let mut link = SerialLink::open(&info.name).ok()?;
+    probe_port_checked(info).ok().flatten()
+}
+
+/// Like [`probe_port`], but a port that cannot be opened (another program
+/// holds it) is an `Err`, not a silent port.
+pub fn probe_port_checked(info: &PortInfo) -> Result<Option<Hello>, TransportError> {
+    let mut link = SerialLink::open(&info.name)?;
     std::thread::sleep(Duration::from_millis(100));
     link.clear_input();
-    identify(&mut link, PROBE_TIMEOUT).ok().flatten()
+    Ok(identify(&mut link, PROBE_TIMEOUT).ok().flatten())
 }
 
 /// Decides which port to open. Remembers silent ports so they are not probed
@@ -193,6 +199,17 @@ impl PortPicker {
             *self.misses.entry(port.name.clone()).or_insert(0) += 1;
         }
         None
+    }
+
+    /// A port that could not even be opened says nothing about the device on
+    /// it: do not count the attempt, so it is tried again once it is free.
+    pub fn forgive(&mut self, port: &str) {
+        if let Some(count) = self.misses.get_mut(port) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.misses.remove(port);
+            }
+        }
     }
 
     pub fn misses(&self, port: &str) -> u8 {
