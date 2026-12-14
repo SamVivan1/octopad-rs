@@ -3,6 +3,7 @@
 pub mod keys;
 
 pub mod fallback;
+pub mod linux;
 
 #[cfg(windows)]
 pub mod windows;
@@ -67,7 +68,15 @@ pub fn create() -> PlatformBundle {
             apps: Box::new(|| crate::apps::scan(&crate::apps::start_menu_dirs())),
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        PlatformBundle {
+            system: Box::new(linux::LinuxSystem::new()),
+            outputs: Box::new(|| linux::LinuxSystem::new().outputs()),
+            apps: Box::new(|| linux::apps::scan(&linux::apps::search_dirs())),
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         PlatformBundle {
             system: Box::new(fallback::UnsupportedPlatform),

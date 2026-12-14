@@ -14,11 +14,11 @@ whether the split was done properly: if porting needs changes outside the
 |----|--------|-------|---------|------|-----------|
 | M6-01 | todo | — | — | Linux serial transport | `serialport` works unchanged; port identification by `/dev/ttyACM*` + `WHO`, same 3-miss rule; no udev rule needed for a plain user session (document what is needed if it is) |
 | M6-02 | todo | — | — | Linux BLE transport | BlueZ through `btleplug`; NUS pairing/bonding as in `linux-app/ble_bridge.py`; host slot switching behaves the same |
-| M6-03 | todo | — | — | Linux actions | `SystemActions` implementation using the tools the Python app calls (`xdotool`, `wpctl`/`pactl`, `systemctl`, screenshot utility); same messages |
-| M6-04 | todo | — | — | Audio on Linux | output listing and switching through PipeWire/PulseAudio; mic mute |
+| M6-03 | done | claude | 2026-12-14 | Linux actions | `SystemActions` implementation using the tools the Python app calls (`xdotool`, `wpctl`/`pactl`, `systemctl`, screenshot utility); same messages |
+| M6-04 | done | claude | 2026-12-14 | Audio on Linux | output listing and switching through PipeWire/PulseAudio; mic mute |
 | M6-05 | todo | — | — | Tray on Linux | the M3 tray choice works under a modern desktop (AppIndicator); menu behaviour matches Windows |
 | M6-06 | todo | — | — | Single instance on Linux | D-Bus name or lock file; second launch raises the window |
-| M6-07 | todo | — | — | Config compatibility on Linux | the same `$XDG_CONFIG_HOME`/`~/.config` path the Python app uses (verify, do not assume `%APPDATA%` logic) |
+| M6-07 | done | claude | 2026-12-14 | Config compatibility on Linux | the same `$XDG_CONFIG_HOME`/`~/.config` path the Python app uses (verify, do not assume `%APPDATA%` logic) |
 | M6-08 | todo | — | — | Packaging | a runnable artifact (AppImage or archive) with the GPUI runtime dependencies documented |
 | M6-09 | todo | — | — | Linux hardware checklist | USB, BLE, both-links, pad state, actions, OTA checked on Linux and signed off in the log |
 
@@ -37,3 +37,6 @@ whether the split was done properly: if porting needs changes outside the
 | Date | Task | Commit | What changed |
 |------|------|--------|--------------|
 | 2026-12-13 | — | — | Milestone written, no code started |
+| 2026-12-14 | M6-03 | — | `platform/linux`: `LinuxSystem` ports linux-app/system_actions.py with its tool order (wtype, ydotool, xdotool; playerctl; wpctl then pactl; loginctl; gtk-launch, gio, direct Exec) and its messages. Verified against a fake runner and in WSL; not run on a real desktop. One deliberate fix: ydotool letter codes follow the QWERTY rows (the Python formula is only right for A to L) |
+| 2026-12-14 | M6-04 | — | Output listing from `pactl -f json list sinks` with the text listing as fallback, default sink via `pactl get-default-sink` or wpctl; switching sets the default sink and moves playing streams; mic mute via wpctl, pactl or amixer. Fake-runner tests only |
+| 2026-12-14 | M6-07 | — | Already covered by M7-04: the Linux data folder is ~/.config/octopad exactly as linux-app/config.py hard-codes it (XDG_CONFIG_HOME is not consulted); unit-tested |
