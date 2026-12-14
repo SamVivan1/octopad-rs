@@ -434,7 +434,7 @@ fn hardware_unplug_and_replug() {
 /// Drops the BLE link by hopping the pad to host 1 and back, then times the
 /// automatic reconnect and counts the `TIMING`/`INFO` writes.
 #[test]
-#[ignore = "briefly moves the pad to host slot 1 and back"]
+#[ignore = "briefly moves the pad to the other host slot and back"]
 fn hardware_ble_reconnects_by_itself() {
     let mut options = CoreOptions::at(dir("reconnect"));
     options.hardware = true;
@@ -451,10 +451,16 @@ fn hardware_ble_reconnects_by_itself() {
         None
     };
     wait(true, 40).expect("BLE never connected");
-    core.send(Command::SwitchHost { slot: 0 });
+    // Hop to the other host slot and back, whichever one this PC is on.
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end && core.snapshot().device.active_host.is_none() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let home = core.snapshot().device.active_host.expect("host unknown") - 1;
+    core.send(Command::SwitchHost { slot: 1 - home });
     wait(false, 15).expect("BLE did not drop");
     let dropped = Instant::now();
-    core.send(Command::SwitchHost { slot: 1 });
+    core.send(Command::SwitchHost { slot: home });
     let back = wait(true, 60).expect("BLE did not reconnect");
     println!(
         "reconnected {:.1}s after the drop",
