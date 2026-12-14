@@ -16,6 +16,23 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 pub const PINOUT: [u8; 8] = [20, 9, 2, 1, 21, 10, 3, 0];
 
 pub const BUTTON_COUNT: usize = 8;
+
+/// Button B1 controls the pad itself and is not user-programmable: the
+/// firmware owns what it does, the app only reports it.
+pub const RESERVED_BUTTON: usize = 0;
+
+/// What B1 does, per trigger: `(trigger label, what happens)`.
+pub const RESERVED_BUTTON_ACTIONS: [(&str, &str); 3] = [
+    (
+        "Single click",
+        "Switch between the Desktop and Home Assistant layers",
+    ),
+    (
+        "Double click",
+        "Show the host: the LED blinks once for Host 1, twice for Host 2",
+    ),
+    ("Hold", "Switch to the next host"),
+];
 pub const MODE_COUNT: usize = 2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]

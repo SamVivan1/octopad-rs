@@ -102,7 +102,7 @@ fn unbound_ignored_and_other_mode_presses_queue_nothing() {
         Trigger::Single,
         vec![Action::new("delay")],
     );
-    for line in ["[DESKTOP] Button 1 -> SINGLE", "[DESKTOP] Button 8 -> HOLD"] {
+    for line in ["[DESKTOP] Button 2 -> SINGLE", "[DESKTOP] Button 8 -> HOLD"] {
         state.on_line(TransportLink::Wired, line.into());
     }
     state.flush_jobs();
@@ -167,4 +167,51 @@ fn a_press_the_pad_typed_itself_is_shown_but_never_run_again() {
         Event::Console { line, .. } if line.ends_with("(typed by the pad)"))));
     state.flush_jobs();
     assert!(jobs.try_recv().is_err(), "typing it again would type twice");
+}
+
+#[test]
+fn b1_is_the_pads_own_control_and_ignores_stored_actions() {
+    let mut state = state();
+    let jobs = jobs_channel(&mut state);
+    state.links.set_connected(TransportLink::Wired, true);
+    // An older profile stored a password on B1 hold: it must never run.
+    bind(
+        &mut state,
+        0,
+        0,
+        Trigger::Hold,
+        vec![Action::new("text").with("text", "secret")],
+    );
+    state.on_line(TransportLink::Wired, "[DESKTOP] Button 1 -> HOLD".into());
+    state.flush_jobs();
+    assert!(jobs.try_recv().is_err());
+    // A single click still toggles the layer.
+    state.on_line(TransportLink::Wired, "[DESKTOP] Button 1 -> SINGLE".into());
+    state.flush_jobs();
+    let job = jobs.try_recv().expect("the layer toggle");
+    assert_eq!(job.actions[0].kind, "mode_toggle");
+}
+
+#[test]
+fn b1_cannot_be_edited_and_is_never_written_to_the_pad() {
+    let (core, _dir) = start("b1-locked");
+    core.send(Command::SelectButton { index: 0 });
+    core.send(Command::SetLabel {
+        text: "Mine".into(),
+    });
+    core.send(Command::SetAction {
+        trigger: Trigger::Hold,
+        index: 0,
+        action: Action::new("text").with("text", "x"),
+    });
+    let snap = wait_for(&core, |s| s.selected_button == 0);
+    assert_ne!(snap.active_button.label, "Mine");
+    assert!(!snap.dirty, "a refused edit changes nothing");
+    let lines = crate::firmware::sync_payload(&snap.config);
+    assert!(
+        lines
+            .iter()
+            .filter(|l| l.starts_with("ACT2:0,0,0,") || l.starts_with("ACT2:0,1,0,"))
+            .all(|l| l.contains(",0,0,0,"))
+    );
 }

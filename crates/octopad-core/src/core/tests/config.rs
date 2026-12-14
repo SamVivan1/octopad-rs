@@ -17,6 +17,8 @@ fn selecting_a_button_updates_the_inspector() {
 #[test]
 fn editing_a_label_marks_the_profile_dirty_and_saving_clears_it() {
     let (core, _dir) = start("dirty");
+    // B1 belongs to the pad and cannot be edited.
+    core.send(Command::SelectButton { index: 1 });
     core.send(Command::SetLabel {
         text: "My Key".into(),
     });
@@ -31,6 +33,8 @@ fn editing_a_label_marks_the_profile_dirty_and_saving_clears_it() {
 #[test]
 fn saving_writes_the_file_the_python_app_reads() {
     let (core, dir) = start("persist");
+    // B1 belongs to the pad and cannot be edited.
+    core.send(Command::SelectButton { index: 1 });
     core.send(Command::SetLabel {
         text: "Persisted".into(),
     });
@@ -46,6 +50,8 @@ fn saving_writes_the_file_the_python_app_reads() {
 #[test]
 fn action_editing_uses_lists_and_never_leaves_a_slot_empty() {
     let (core, _dir) = start("actions");
+    // B1 belongs to the pad and cannot be edited.
+    core.send(Command::SelectButton { index: 1 });
     core.send(Command::AddAction {
         trigger: Trigger::Double,
         action: Some(config::default_action("media")),
@@ -75,6 +81,8 @@ fn action_editing_uses_lists_and_never_leaves_a_slot_empty() {
 #[test]
 fn moving_actions_swaps_neighbours_and_ignores_the_edges() {
     let (core, _dir) = start("move");
+    // B1 belongs to the pad and cannot be edited.
+    core.send(Command::SelectButton { index: 1 });
     core.send(Command::SetAction {
         trigger: Trigger::Single,
         index: 0,

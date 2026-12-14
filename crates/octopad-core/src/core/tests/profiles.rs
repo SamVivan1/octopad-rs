@@ -56,6 +56,8 @@ fn importing_a_profile_file_applies_it_and_keeps_the_host_slot() {
 #[test]
 fn an_exported_profile_imports_back_identically() {
     let (core, dir) = start("export-file");
+    // B1 belongs to the pad and cannot be edited.
+    core.send(Command::SelectButton { index: 1 });
     std::fs::create_dir_all(&dir).unwrap();
     core.send(Command::SetLabel {
         text: "Round".into(),
@@ -77,6 +79,8 @@ fn an_exported_profile_imports_back_identically() {
 #[test]
 fn a_bad_profile_file_changes_nothing() {
     let (core, dir) = start("import-bad");
+    // B1 belongs to the pad and cannot be edited.
+    core.send(Command::SelectButton { index: 1 });
     let before = core.snapshot().active_button.label.clone();
     std::fs::create_dir_all(&dir).unwrap();
     let garbage = dir.join("garbage.json");

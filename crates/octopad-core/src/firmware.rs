@@ -243,7 +243,12 @@ pub fn sync_payload(config: &Config) -> Vec<String> {
             let empty_button = Value::Object(Default::default());
             let button = buttons.get(button_index).unwrap_or(&empty_button);
             for trigger in Trigger::ALL {
-                let raw = button.get(trigger.as_str()).cloned().unwrap_or(Value::Null);
+                // B1 belongs to the firmware; never store anything for it.
+                let raw = if button_index == crate::config::RESERVED_BUTTON {
+                    Value::Null
+                } else {
+                    button.get(trigger.as_str()).cloned().unwrap_or(Value::Null)
+                };
                 lines.push(action_line(
                     host,
                     mode_index,

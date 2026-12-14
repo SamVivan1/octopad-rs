@@ -9,6 +9,20 @@ use crate::core::state::AppState;
 
 pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Event> {
     let mut events = Vec::new();
+    if matches!(
+        command,
+        Command::SetLabel { .. }
+            | Command::SetAction { .. }
+            | Command::AddAction { .. }
+            | Command::RemoveAction { .. }
+            | Command::MoveAction { .. }
+    ) && state.selected_button as usize == config::RESERVED_BUTTON
+    {
+        events.push(Event::failed(
+            "Button B1 controls the pad (layer, host) and cannot be changed",
+        ));
+        return events;
+    }
     match command {
         Command::SetMode { index } => {
             let index = (index as usize).min(state.config.modes.len().saturating_sub(1));

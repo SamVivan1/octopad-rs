@@ -203,6 +203,14 @@ impl AppState {
 
     /// The saved actions bound to a press, as one job; none when it is unbound.
     pub(super) fn job_for(&self, press: &ButtonEvent) -> Option<Job> {
+        // B1 is the pad's own control: a click toggles the layer, nothing else
+        // runs, whatever an older profile has stored for it.
+        if press.index as usize == crate::config::RESERVED_BUTTON {
+            return (press.trigger == crate::config::Trigger::Single).then(|| Job {
+                label: "Button 1 / single".into(),
+                actions: vec![Action::new("mode_toggle")],
+            });
+        }
         let button = self
             .saved_config
             .button_in_mode(press.mode, press.index as usize)?;

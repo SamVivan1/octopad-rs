@@ -280,9 +280,12 @@ impl OctoPadApp {
             )
     }
 
-    fn inspector(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn inspector(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette(cx);
         let button = &self.snapshot.active_button;
+        if self.snapshot.selected_button as usize == octopad_core::config::RESERVED_BUTTON {
+            return self.reserved_inspector(&p).into_any_element();
+        }
         // The header stays; the trigger tabs and the action rows scroll, so a
         // button with many actions is still reachable.
         v_flex()
@@ -332,7 +335,52 @@ impl OctoPadApp {
                         .child(self.trigger_section(self.trigger_tab, window, cx)),
                 ),
             )
+            .into_any_element()
     }
+
+    /// B1 controls the pad itself: show what each trigger does, nothing to edit.
+    fn reserved_inspector(&self, p: &Palette) -> impl IntoElement {
+        let rows = octopad_core::config::RESERVED_BUTTON_ACTIONS
+            .iter()
+            .map(|(trigger, what)| {
+                v_flex()
+                    .gap_1()
+                    .p_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(p.border())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.muted())
+                            .child(trigger.to_uppercase()),
+                    )
+                    .child(div().text_sm().text_color(p.text()).child(*what))
+            });
+        v_flex()
+            .w(px(380.))
+            .flex_none()
+            .h_full()
+            .bg(p.panel())
+            .border_l_1()
+            .border_color(p.border())
+            .gap_3()
+            .p_4()
+            .child(div().text_xs().text_color(p.muted()).child("BUTTON B1"))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text())
+                    .child("Pad control"),
+            )
+            .child(div().text_sm().text_color(p.muted()).child(
+                "B1 runs on the pad itself, so it works with no app and cannot be \
+                 reassigned. Its actions are fixed:",
+            ))
+            .children(rows)
+    }
+
     fn trigger_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let labels = Trigger::ALL.iter().map(|trigger| {
             let count = self

@@ -6,6 +6,8 @@ use crate::core::*;
 #[test]
 fn presets_round_trip_through_the_shared_folder() {
     let (core, _dir) = start("preset");
+    // B1 belongs to the pad and cannot be edited.
+    core.send(Command::SelectButton { index: 1 });
     core.send(Command::SetLabel {
         text: "Preset Key".into(),
     });
@@ -33,6 +35,8 @@ fn presets_round_trip_through_the_shared_folder() {
 #[test]
 fn an_edited_user_preset_is_marked_modified_until_saved_again() {
     let (core, _dir) = start("preset-modified");
+    // B1 belongs to the pad and cannot be edited.
+    core.send(Command::SelectButton { index: 1 });
     core.send(Command::SavePreset {
         name: "Work".into(),
         overwrite: false,

@@ -799,6 +799,10 @@ impl OctoPadApp {
                 };
                 pill(&p, colour, text)
             })
+            .when(snapshot.device.active_host.is_some(), |row| {
+                let host = snapshot.device.active_host.unwrap_or(0);
+                row.child(pill(&p, p.accent, &format!("Host {host}")))
+            })
             .child(pill(
                 &p,
                 if policy == octopad_core::InputLinkPolicy::Auto {
