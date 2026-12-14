@@ -13,8 +13,8 @@ entity list (cached), service calls and webhooks — same behaviour as
 | M4-01 | done | claude | 2026-12-14 | HA client core | blocking HTTP client behind the existing worker; `GET /api/` tests a connection; errors classified (auth, unreachable, timeout) with the Python messages |
 | M4-02 | done | claude | 2026-12-14 | Credentials storage | read/write `ha_config.json` with the same keys and owner-only permissions on Unix; never log the token |
 | M4-03 | done | claude | 2026-12-14 | Entity list and cache | fetch `/api/states`, decorate with domain/friendly name/services/icon/default service, cache to disk with a timestamp, refresh on demand and at startup |
-| M4-04 | todo | — | — | Service calls | `POST /api/services/<domain>/<service>` with entity and data; domain inferred from the entity id when absent |
-| M4-05 | todo | — | — | Webhooks | `POST` the configured URL with the JSON payload; 4 s timeout as in Python |
+| M4-04 | done | claude | 2026-12-14 | Service calls | `POST /api/services/<domain>/<service>` with entity and data; domain inferred from the entity id when absent |
+| M4-05 | done | claude | 2026-12-14 | Webhooks | `POST` the configured URL with the JSON payload; 4 s timeout as in Python |
 | M4-06 | todo | — | — | Settings: Home Assistant group | URL + token fields, Test button, status row, entity count, "reload entities" |
 | M4-07 | todo | — | — | Entity picker for actions | filter by domain/name in the action editor; choosing one fills domain, service and entity |
 | M4-08 | todo | — | — | Dispatch integration | `home_assistant`/`ha_service`/`ha_webhook` run through M2's executor with real results and messages |
@@ -40,3 +40,5 @@ entity list (cached), service calls and webhooks — same behaviour as
 | 2026-12-14 | M4-01 | — | `ha::http` (the only file that names `ureq`, ADR 0012, fake server for tests) and `ha::client::check_connection` with the Python messages: connected, 401, other HTTP status, timeout, unreachable. 3 s limit as the Python read timeout |
 | 2026-12-14 | M4-02 | — | `ha::config`: `Credentials` (token redacted in `Debug`), `load`/`save` of `ha_config.json` with the Python keys `url`/`token`, written atomically and 0600 on Unix (checked on Linux in WSL) |
 | 2026-12-14 | M4-03 | — | `ha::entities`: the Python domain/service table, decoration, `parse_states` (filter, sort by domain then lower-cased friendly name), `fetch` (5 s background, 8 s forced), disk cache `ha_entities_cache.json` with `{saved_at, url, entities}` ignored when written for another URL. `HaEntity` and `HaState.url/entities` added to the snapshot. Refresh at startup and on demand is wired in M4-08 |
+| 2026-12-14 | M4-04 | — | `ha::client::call_service`: `POST /api/services/<domain>/<service>`, entity id merged into the data, 5 s, Python messages (`Service d.s executed successfully`, `HTTP n: <first 100 bytes>`, `Connection error: ...`). Domain inference from the entity id already lives in the M2 executor and is covered again by a test through the executor |
+| 2026-12-14 | M4-05 | — | `ha::client::send_webhook`: JSON payload (`{}` when empty), no token, 4 s, `Webhook sent to Home Assistant (HTTP n)`; failures read like the Python app (`Action execution error: HTTP Error 404: Not Found`, `<urlopen error timed out>`). `ha::live::LiveHomeAssistant` implements the M2 `HomeAssistant` trait over both |
