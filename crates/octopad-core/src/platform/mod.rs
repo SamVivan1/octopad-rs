@@ -2,8 +2,10 @@
 
 pub mod keys;
 
+pub mod fallback;
+
 #[cfg(windows)]
-pub mod win;
+pub mod windows;
 
 use crate::actions::{AudioOutput, SystemActions};
 use crate::snapshot::AppEntry;
@@ -24,15 +26,15 @@ pub fn create() -> PlatformBundle {
     #[cfg(windows)]
     {
         PlatformBundle {
-            system: Box::new(win::WindowsSystem::new()),
-            outputs: Box::new(|| win::WindowsSystem::new().outputs()),
+            system: Box::new(windows::WindowsSystem::new()),
+            outputs: Box::new(|| windows::WindowsSystem::new().outputs()),
             apps: Box::new(|| crate::apps::scan(&crate::apps::start_menu_dirs())),
         }
     }
     #[cfg(not(windows))]
     {
         PlatformBundle {
-            system: Box::new(crate::actions::UnsupportedPlatform),
+            system: Box::new(fallback::UnsupportedPlatform),
             outputs: Box::new(Vec::new),
             apps: Box::new(Vec::new),
         }

@@ -25,9 +25,9 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{GUID, HSTRING, IUnknown, Interface, PCWSTR, w};
 
-use super::keys::{self, KeyEvent};
-use super::{mute_message, volume_message, volume_target};
 use crate::actions::{ActionResult, AudioOutput, SystemActions};
+use crate::platform::keys::{self, KeyEvent};
+use crate::platform::{mute_message, volume_message, volume_target};
 
 /// Endpoint volume of the default speakers; `None` when Core Audio is unusable.
 fn endpoint_volume(flow: EDataFlow) -> Option<IAudioEndpointVolume> {
