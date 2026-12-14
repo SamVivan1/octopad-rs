@@ -12,20 +12,29 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 
+use crossbeam_channel::Sender;
+
+use crate::command::{Command, FirmwareTransport};
 use crate::event::Event;
 use crate::ha::http::Http;
 use crate::semver;
 use crate::snapshot::UpdateState;
 use crate::storage::{self, CorePaths};
+use crate::transport::ble::{OtaRequest, OtaSender};
+use crate::transport::serial::PortInfo;
 
 use super::download::{self, DownloadError};
 use super::feed;
-use super::manifest::Manifest;
+use super::manifest::{Asset, Manifest};
+use super::ota::OtaError;
+use super::usb::{self, Flasher, ProcessFlasher};
 
 /// First automatic check after start, so the page is not stale after a restart.
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(20);
 /// How often the clock is looked at for the next automatic check.
 const LOOK_EVERY: Duration = Duration::from_secs(3600);
+/// How long the pad has to report the new version after a firmware update.
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(90);
 /// Seconds between automatic checks.
 const CHECK_INTERVAL_S: f64 = 86400.0;
 
@@ -73,7 +82,11 @@ struct Shared {
     /// Verified downloads by digest, kept for a retry.
     files: HashMap<String, PathBuf>,
     quit: bool,
+    /// Firmware version the pad last reported.
+    pad_version: Option<String>,
 }
+
+type Ports = Arc<dyn Fn() -> Vec<PortInfo> + Send + Sync>;
 
 pub struct UpdateRuntime {
     paths: CorePaths,
@@ -88,7 +101,12 @@ pub struct UpdateRuntime {
     cancel: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
     changed: Arc<AtomicBool>,
-    pad_version: Option<String>,
+    commands: Option<Sender<Command>>,
+    ble: Arc<Mutex<Option<OtaSender>>>,
+    flasher: Arc<dyn Flasher>,
+    ports: Ports,
+    esptool: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
+    confirm_timeout: Duration,
     started: Option<Instant>,
     first_done: bool,
     last_look: Option<Instant>,
@@ -133,7 +151,12 @@ struct Job {
     cancel: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
     changed: Arc<AtomicBool>,
-    pad_version: Option<String>,
+    commands: Option<Sender<Command>>,
+    ble: Arc<Mutex<Option<OtaSender>>>,
+    flasher: Arc<dyn Flasher>,
+    ports: Ports,
+    esptool: Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>,
+    confirm_timeout: Duration,
 }
 
 impl Job {
@@ -152,7 +175,7 @@ impl Job {
             return;
         };
         let app = newer(&manifest.version, &self.current_version).then(|| manifest.version.clone());
-        let pad = self
+        let pad = shared
             .pad_version
             .clone()
             .unwrap_or_else(|| self.current_version.clone());
@@ -202,18 +225,10 @@ impl Job {
         let (Some(asset), true) = (asset, newer(&manifest.version, &self.current_version)) else {
             return self.emit("error", "there is no newer app for this computer", 0.0);
         };
-        let path = match cached
-            .get(&asset.sha256)
-            .filter(|p| download::sha256_of(p) == asset.sha256)
-        {
-            Some(path) => path.clone(),
-            None => match self.fetch(asset) {
-                Ok(path) => path,
-                Err(DownloadError::Cancelled) => {
-                    return self.emit("idle", "Update cancelled", 0.0);
-                }
-                Err(error) => return self.emit("error", &error.to_string(), 0.0),
-            },
+        let path = match self.fetch_cached(asset, &cached, 0.5) {
+            Ok(path) => path,
+            Err(DownloadError::Cancelled) => return self.emit("idle", "Update cancelled", 0.0),
+            Err(error) => return self.emit("error", &error.to_string(), 0.0),
         };
         lock(&self.shared)
             .files
@@ -228,7 +243,28 @@ impl Job {
         }
     }
 
-    fn fetch(&self, asset: &super::manifest::Asset) -> Result<PathBuf, DownloadError> {
+    /// A verified copy of `asset`: the one kept from an earlier try, or a new
+    /// download whose progress fills the bar up to `end`.
+    fn fetch_cached(
+        &self,
+        asset: &Asset,
+        cached: &HashMap<String, PathBuf>,
+        end: f32,
+    ) -> Result<PathBuf, DownloadError> {
+        if let Some(path) = cached
+            .get(&asset.sha256)
+            .filter(|p| download::sha256_of(p) == asset.sha256)
+        {
+            return Ok(path.clone());
+        }
+        let path = self.fetch(asset, end)?;
+        lock(&self.shared)
+            .files
+            .insert(asset.sha256.clone(), path.clone());
+        Ok(path)
+    }
+
+    fn fetch(&self, asset: &Asset, end: f32) -> Result<PathBuf, DownloadError> {
         let dir = download::fresh_dir()
             .map_err(|e| DownloadError::Failed(format!("download failed: {e}")))?;
         let mut last = -1i32;
@@ -240,7 +276,7 @@ impl Job {
             &dir,
             &mut |done, total| {
                 // The download is the first half of the bar; one emit per percent.
-                let percent = (done * 50).checked_div(total).unwrap_or(0) as i32;
+                let percent = ((done as f32 / total.max(1) as f32) * end * 100.0) as i32;
                 if percent != last {
                     last = percent;
                     self.emit("downloading", "Downloading", percent as f32 / 100.0);
@@ -252,6 +288,168 @@ impl Job {
             let _ = std::fs::remove_dir_all(&dir);
         }
         result
+    }
+}
+
+impl Job {
+    fn fail(&self, message: &str) {
+        self.emit("error", message, 0.0);
+    }
+
+    /// Hand the pad's serial port to the flasher and take it back.
+    fn hold_usb(&self, hold: bool) {
+        let Some(commands) = &self.commands else {
+            return;
+        };
+        let _ = commands.send(if hold {
+            Command::ReleaseUsb
+        } else {
+            Command::ReconnectUsb
+        });
+        if hold && !cfg!(test) {
+            // Let the worker close the port before esptool opens it.
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    fn install_firmware(&self, transport: FirmwareTransport) {
+        let (manifest, cached, pad) = {
+            let shared = lock(&self.shared);
+            (
+                shared.manifest.clone(),
+                shared.files.clone(),
+                shared.pad_version.clone(),
+            )
+        };
+        let Some(asset) = manifest.and_then(|m| m.firmware) else {
+            return self.fail("no firmware update is available");
+        };
+        if newer(&asset.min_app, &self.current_version) {
+            return self.fail(&format!("update the app to {} first", asset.min_app));
+        }
+        match transport {
+            FirmwareTransport::Ble => match &pad {
+                None => return self.fail("the pad has not reported its firmware version yet"),
+                Some(pad) if !newer(&asset.version, pad) => {
+                    return self.fail("the pad is already up to date");
+                }
+                Some(_) => {}
+            },
+            // USB is also the recovery path, so the same version may be rewritten.
+            FirmwareTransport::Usb => {
+                if pad.as_deref().is_some_and(|pad| older(&asset.version, pad)) {
+                    return self.fail("the pad has newer firmware than this release");
+                }
+            }
+        }
+        let path = match self.fetch_cached(&asset.asset, &cached, 0.3) {
+            Ok(path) => path,
+            Err(DownloadError::Cancelled) => return self.emit("idle", "Update cancelled", 0.0),
+            Err(error) => return self.fail(&error.to_string()),
+        };
+        self.emit("installing", "Updating the pad, keep it powered", 0.3);
+        let sent = match transport {
+            FirmwareTransport::Ble => self.send_over_ble(&asset, &path),
+            FirmwareTransport::Usb => self.send_over_usb(&path),
+        };
+        match sent {
+            Ok(()) => {}
+            Err(OtaError::Cancelled) => return self.emit("idle", "Update cancelled", 0.0),
+            Err(error) => return self.fail(&error.to_string()),
+        }
+        self.emit("installing", "Waiting for the pad to restart", 1.0);
+        let deadline = Instant::now() + self.confirm_timeout;
+        while lock(&self.shared).pad_version.as_deref() != Some(asset.version.as_str()) {
+            if Instant::now() >= deadline {
+                return self.fail("the pad did not report the new version");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        lock(&self.shared).state.firmware_version = None;
+        self.emit("done", &format!("Pad updated to {}", asset.version), 1.0);
+    }
+
+    fn send_over_ble(
+        &self,
+        asset: &super::manifest::FirmwareAsset,
+        path: &Path,
+    ) -> Result<(), OtaError> {
+        let sender = self
+            .ble
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let Some(sender) = sender else {
+            return Err(OtaError::Failed(
+                "connect the pad over Bluetooth first".into(),
+            ));
+        };
+        let (done, answer) = std::sync::mpsc::channel();
+        let job = self.clone();
+        let mut last = -1i32;
+        let started = sender.start(OtaRequest {
+            version: asset.version.clone(),
+            size: asset.asset.size,
+            sha256: asset.asset.sha256.clone(),
+            key_id: asset.key_id.clone(),
+            signature: asset.signature.clone(),
+            path: path.to_path_buf(),
+            progress: Box::new(move |sent, total| {
+                // The upload fills the rest of the bar, from 30 % to 100 %.
+                let percent = (30 + sent * 70 / total.max(1)) as i32;
+                if percent != last {
+                    last = percent;
+                    job.emit(
+                        "installing",
+                        "Updating the pad, keep it powered",
+                        percent as f32 / 100.0,
+                    );
+                }
+            }),
+            cancel: self.cancel.clone(),
+            done,
+        });
+        if !started {
+            return Err(OtaError::Failed("Bluetooth is not running".into()));
+        }
+        answer
+            .recv()
+            .unwrap_or_else(|_| Err(OtaError::Link("the Bluetooth link stopped".into())))
+    }
+
+    fn send_over_usb(&self, path: &Path) -> Result<(), OtaError> {
+        let fail = |text: &str| OtaError::Failed(text.to_string());
+        let Some(esptool) = (self.esptool)() else {
+            return Err(fail("esptool is not installed"));
+        };
+        let Some(port) = usb::pad_port(&self.paths.pad_id_file(), &(self.ports)()) else {
+            return Err(fail(
+                "connect the pad with a USB cable (USB recovery only writes to a pad this computer has identified before)",
+            ));
+        };
+        let job = self.clone();
+        usb::flash(
+            &*self.flasher,
+            &esptool,
+            &port,
+            path,
+            &|hold| job.hold_usb(hold),
+            &mut |fraction| {
+                job.emit(
+                    "installing",
+                    "Updating the pad, keep it powered",
+                    0.3 + 0.7 * fraction,
+                );
+            },
+            &self.cancel,
+        )
+        .map_err(|error| {
+            if self.cancel.load(Ordering::Relaxed) {
+                OtaError::Cancelled
+            } else {
+                OtaError::Failed(error.0)
+            }
+        })
     }
 }
 
@@ -275,7 +473,12 @@ impl UpdateRuntime {
             cancel: Arc::new(AtomicBool::new(false)),
             busy: Arc::new(AtomicBool::new(false)),
             changed: Arc::new(AtomicBool::new(false)),
-            pad_version: None,
+            commands: None,
+            ble: Arc::new(Mutex::new(None)),
+            flasher: Arc::new(ProcessFlasher),
+            ports: Arc::new(crate::transport::serial::list_ports),
+            esptool: Arc::new(usb::find_esptool),
+            confirm_timeout: CONFIRM_TIMEOUT,
             started: None,
             first_done: false,
             last_look: None,
@@ -326,7 +529,12 @@ impl UpdateRuntime {
             cancel: self.cancel.clone(),
             busy: self.busy.clone(),
             changed: self.changed.clone(),
-            pad_version: self.pad_version.clone(),
+            commands: self.commands.clone(),
+            ble: self.ble.clone(),
+            flasher: self.flasher.clone(),
+            ports: self.ports.clone(),
+            esptool: self.esptool.clone(),
+            confirm_timeout: self.confirm_timeout,
         }
     }
 
@@ -361,6 +569,21 @@ impl UpdateRuntime {
         self.spawn(|job| job.check());
     }
 
+    /// The command channel the worker listens on; the flasher uses it to free
+    /// the pad's serial port.
+    pub fn set_commands(&mut self, commands: Sender<Command>) {
+        self.commands = Some(commands);
+    }
+
+    /// Where the Bluetooth thread parks its upload handle.
+    pub fn ble_slot(&self) -> Arc<Mutex<Option<OtaSender>>> {
+        self.ble.clone()
+    }
+
+    pub fn install_firmware(&mut self, transport: FirmwareTransport) {
+        self.spawn(move |job| job.install_firmware(transport));
+    }
+
     pub fn install_app(&mut self) {
         self.spawn(|job| job.install_app());
     }
@@ -372,11 +595,14 @@ impl UpdateRuntime {
     /// The pad connected or reported its firmware version: re-decide what to
     /// offer, without touching the network.
     pub fn set_pad_version(&mut self, version: Option<String>) {
-        if self.pad_version == version {
-            return;
-        }
-        self.pad_version = version;
-        let phase = lock(&self.shared).state.phase.clone();
+        let phase = {
+            let mut shared = lock(&self.shared);
+            if shared.pad_version == version {
+                return;
+            }
+            shared.pad_version = version;
+            shared.state.phase.clone()
+        };
         if matches!(phase.as_str(), "idle" | "available") {
             self.job().offer();
         }
@@ -473,6 +699,8 @@ mod tests {
         let signer = Signer::new("app-test");
         let mut doc = document("app-test");
         doc["version"] = serde_json::json!(version);
+        doc["firmware"]["size"] = serde_json::json!(BYTES.len());
+        doc["firmware"]["sha256"] = serde_json::json!(digest(BYTES));
         doc["app"]["windows"]["size"] = serde_json::json!(BYTES.len());
         doc["app"]["windows"]["sha256"] = serde_json::json!(if bad_digest {
             DIGEST.to_string()
@@ -484,6 +712,7 @@ mod tests {
         http.route_bytes("latest.json", 200, data.clone());
         http.route_bytes("latest.json.sig", 200, signer.sign(&data));
         http.route("OctoPad.exe", 200, BYTES);
+        http.route("fw.bin", 200, BYTES);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -646,6 +875,166 @@ mod tests {
         assert_eq!(
             r.rt.state().message,
             "there is no newer app for this computer"
+        );
+    }
+
+    use crate::transport::ble::fake_ota_sender;
+    use crate::update::usb::Outcome;
+
+    struct FakeFlasher(Mutex<Vec<Vec<String>>>);
+
+    impl Flasher for FakeFlasher {
+        fn run(&self, argv: &[String]) -> Result<Outcome, String> {
+            self.0.lock().unwrap().push(argv.to_vec());
+            Ok(Outcome {
+                success: true,
+                output: String::new(),
+            })
+        }
+    }
+
+    /// A rig whose feed is checked, with the pad reporting `pad`.
+    fn ready(current: &str, pad: Option<&str>) -> Rig {
+        let mut r = rig(current, current, false, false);
+        r.rt.confirm_timeout = Duration::from_secs(2);
+        r.rt.check();
+        settle(&mut r.rt, &["idle", "available"]);
+        r.rt.set_pad_version(pad.map(str::to_string));
+        r
+    }
+
+    fn pad_reports(rt: &UpdateRuntime, version: &str) {
+        lock(&rt.shared).pad_version = Some(version.into());
+    }
+
+    #[test]
+    fn a_ble_update_uploads_then_waits_for_the_new_version() {
+        let mut r = ready("1.2.0", Some("0.8.0"));
+        *r.rt.ble.lock().unwrap() = Some(fake_ota_sender(Ok(())));
+        r.rt.install_firmware(FirmwareTransport::Ble);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(r.rt.state().phase, "installing");
+        pad_reports(&r.rt, "0.9.0");
+        settle(&mut r.rt, &["done", "error"]);
+        let state = r.rt.state();
+        assert_eq!(
+            (state.phase.as_str(), state.message.as_str()),
+            ("done", "Pad updated to 0.9.0")
+        );
+        assert_eq!(state.firmware_version, None);
+    }
+
+    #[test]
+    fn a_pad_that_never_reports_the_new_version_is_an_error() {
+        let mut r = ready("1.2.0", Some("0.8.0"));
+        r.rt.confirm_timeout = Duration::from_millis(300);
+        *r.rt.ble.lock().unwrap() = Some(fake_ota_sender(Ok(())));
+        r.rt.install_firmware(FirmwareTransport::Ble);
+        settle(&mut r.rt, &["error"]);
+        assert_eq!(
+            r.rt.state().message,
+            "the pad did not report the new version"
+        );
+    }
+
+    #[test]
+    fn a_pad_refusal_is_shown_with_its_code() {
+        let mut r = ready("1.2.0", Some("0.8.0"));
+        *r.rt.ble.lock().unwrap() = Some(fake_ota_sender(Err(OtaError::Refused("SIG".into()))));
+        r.rt.install_firmware(FirmwareTransport::Ble);
+        settle(&mut r.rt, &["error"]);
+        assert_eq!(r.rt.state().message, "the pad refused the update (SIG)");
+    }
+
+    #[test]
+    fn cancelling_an_upload_returns_to_idle() {
+        let mut r = ready("1.2.0", Some("0.8.0"));
+        *r.rt.ble.lock().unwrap() = Some(fake_ota_sender(Err(OtaError::Cancelled)));
+        r.rt.install_firmware(FirmwareTransport::Ble);
+        settle(&mut r.rt, &["idle"]);
+        assert_eq!(r.rt.state().message, "Update cancelled");
+    }
+
+    #[test]
+    fn firmware_rules_are_checked_before_anything_is_downloaded() {
+        let mut r = ready("1.2.0", None);
+        r.rt.install_firmware(FirmwareTransport::Ble);
+        settle(&mut r.rt, &["error"]);
+        assert_eq!(
+            r.rt.state().message,
+            "the pad has not reported its firmware version yet"
+        );
+        pad_reports(&r.rt, "0.9.0");
+        r.rt.install_firmware(FirmwareTransport::Ble);
+        settle(&mut r.rt, &["error"]);
+        assert_eq!(r.rt.state().message, "the pad is already up to date");
+        pad_reports(&r.rt, "1.0.0");
+        r.rt.install_firmware(FirmwareTransport::Usb);
+        settle(&mut r.rt, &["error"]);
+        assert_eq!(
+            r.rt.state().message,
+            "the pad has newer firmware than this release"
+        );
+        let mut old_app = ready("0.5.0", Some("0.8.0"));
+        old_app.rt.install_firmware(FirmwareTransport::Ble);
+        settle(&mut old_app.rt, &["error"]);
+        assert_eq!(old_app.rt.state().message, "update the app to 1.0.0 first");
+        assert!(r.http.seen().iter().all(|s| !s.url.ends_with("fw.bin")));
+    }
+
+    #[test]
+    fn ble_without_a_connection_says_so() {
+        let mut r = ready("1.2.0", Some("0.8.0"));
+        r.rt.install_firmware(FirmwareTransport::Ble);
+        settle(&mut r.rt, &["error"]);
+        assert_eq!(r.rt.state().message, "connect the pad over Bluetooth first");
+    }
+
+    #[test]
+    fn a_usb_flash_frees_the_port_writes_and_gives_it_back() {
+        let mut r = ready("1.2.0", Some("0.9.0"));
+        let flasher = Arc::new(FakeFlasher(Mutex::default()));
+        r.rt.flasher = flasher.clone();
+        r.rt.esptool = Arc::new(|| Some(PathBuf::from("esptool")));
+        r.rt.ports = Arc::new(|| {
+            vec![PortInfo {
+                name: "COM4".into(),
+                vid: Some(crate::transport::serial::ESPRESSIF_VID),
+                serial: Some("AA:BB".into()),
+            }]
+        });
+        std::fs::create_dir_all(&r.root).unwrap();
+        std::fs::write(r.root.join("pad_usb_serial"), "AA:BB").unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        r.rt.set_commands(tx);
+        r.rt.install_firmware(FirmwareTransport::Usb);
+        std::thread::sleep(Duration::from_millis(400));
+        pad_reports(&r.rt, "0.9.0");
+        settle(&mut r.rt, &["done", "error"]);
+        assert_eq!(r.rt.state().phase, "done", "{}", r.rt.state().message);
+        let argv = flasher.0.lock().unwrap()[0].clone();
+        assert_eq!(argv[4], "COM4");
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [Command::ReleaseUsb, Command::ReconnectUsb]
+        );
+    }
+
+    #[test]
+    fn usb_recovery_needs_a_known_pad_and_the_tool() {
+        let mut r = ready("1.2.0", Some("0.8.0"));
+        r.rt.esptool = Arc::new(|| None);
+        r.rt.install_firmware(FirmwareTransport::Usb);
+        settle(&mut r.rt, &["error"]);
+        assert_eq!(r.rt.state().message, "esptool is not installed");
+        r.rt.esptool = Arc::new(|| Some(PathBuf::from("esptool")));
+        r.rt.ports = Arc::new(Vec::new);
+        r.rt.install_firmware(FirmwareTransport::Usb);
+        settle(&mut r.rt, &["error"]);
+        assert!(
+            r.rt.state()
+                .message
+                .contains("connect the pad with a USB cable")
         );
     }
 }

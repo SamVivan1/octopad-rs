@@ -98,8 +98,8 @@ Status: **done** = ported and covered by a test or visible in the window ·
 |-----------|--------|-------|
 | Signed feed and manifest verification | done | same feed, key and refusals as Python (M5-01) |
 | App update download and install | done | checksummed download, silent Inno install, app quits (M5-03); portable replace not ported |
-| Firmware OTA over USB (espflash) | planned | M5 |
-| Firmware OTA over BLE | planned | M5 |
+| Firmware OTA over USB (espflash) | partial | esptool with the Python arguments, fake-tested; not run on a real pad (M5-04) |
+| Firmware OTA over BLE | partial | protocol ported and fake-tested, wired to the BLE session; not run on a real pad (M5-05) |
 | Version comparison, dev builds | done | `semver` + ported tests |
 
 ## Platform

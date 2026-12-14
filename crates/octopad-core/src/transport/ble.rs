@@ -119,11 +119,61 @@ pub enum BleEvent {
     Line(String),
 }
 
+/// One firmware upload over the OTA characteristics.
+pub struct OtaRequest {
+    pub version: String,
+    pub size: u64,
+    pub sha256: String,
+    pub key_id: String,
+    pub signature: Vec<u8>,
+    pub path: std::path::PathBuf,
+    pub progress: Box<dyn FnMut(u64, u64) + Send>,
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// Receives exactly one answer.
+    pub done: std::sync::mpsc::Sender<Result<(), crate::update::ota::OtaError>>,
+}
+
+impl OtaRequest {
+    fn refuse(self, reason: &str) {
+        let _ = self
+            .done
+            .send(Err(crate::update::ota::OtaError::Failed(reason.into())));
+    }
+}
+
 enum BleCommand {
+    Ota(Box<OtaRequest>),
     Write(String),
     Release,
     Reconnect,
     Stop,
+}
+
+/// A clone of the command channel that can only start uploads, for the update
+/// thread. Sends nothing once the session is gone.
+#[derive(Clone)]
+pub struct OtaSender(tokio::sync::mpsc::UnboundedSender<BleCommand>);
+
+impl OtaSender {
+    /// False when the Bluetooth thread has stopped.
+    pub fn start(&self, request: OtaRequest) -> bool {
+        self.0.send(BleCommand::Ota(Box::new(request))).is_ok()
+    }
+}
+
+/// A stand-in for the Bluetooth thread: reports 50 % and 100 % progress, then
+/// answers every upload with `answer`.
+#[cfg(test)]
+pub(crate) fn fake_ota_sender(answer: Result<(), crate::update::ota::OtaError>) -> OtaSender {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        while let Some(BleCommand::Ota(mut request)) = rx.blocking_recv() {
+            (request.progress)(request.size / 2, request.size);
+            (request.progress)(request.size, request.size);
+            let _ = request.done.send(answer.clone());
+        }
+    });
+    OtaSender(tx)
 }
 
 /// Handle owned by the worker thread.
@@ -169,6 +219,10 @@ impl BleHandle {
                 .is_ok()
     }
 
+    pub fn ota_sender(&self) -> OtaSender {
+        OtaSender(self.commands.clone())
+    }
+
     pub fn release(&self) {
         let _ = self.commands.send(BleCommand::Release);
     }
@@ -197,6 +251,7 @@ async fn run(events: Sender<BleEvent>, mut commands: CommandRx, initial: Arc<Mut
             match commands.recv().await {
                 Some(BleCommand::Reconnect) => released = false,
                 Some(BleCommand::Stop) | None => return,
+                Some(BleCommand::Ota(request)) => request.refuse("Bluetooth is released"),
                 Some(_) => {}
             }
             continue;
@@ -227,6 +282,9 @@ async fn run(events: Sender<BleEvent>, mut commands: CommandRx, initial: Arc<Mut
                     Some(BleCommand::Release) => { released = true; break; }
                     Some(BleCommand::Reconnect) => break,
                     Some(BleCommand::Write(_)) => {}
+                    Some(BleCommand::Ota(request)) => {
+                        request.refuse("the pad is not connected over Bluetooth");
+                    }
                 },
             }
         }
@@ -350,6 +408,9 @@ async fn session(
             },
             cmd = commands.recv() => match cmd {
                 Some(BleCommand::Write(line)) => write(&peripheral, &write_char, &line).await,
+                Some(BleCommand::Ota(request)) => {
+                    run_ota(&peripheral, &all, *request).await;
+                }
                 Some(BleCommand::Release) => break End::Release,
                 Some(BleCommand::Stop) | None => break End::Stop,
                 Some(BleCommand::Reconnect) => {}
@@ -358,6 +419,96 @@ async fn session(
     };
     let _ = peripheral.disconnect().await;
     Ok(end)
+}
+
+/// Run one upload on the live connection; answers `request.done` exactly once.
+async fn run_ota(
+    peripheral: &Peripheral,
+    all: &std::collections::BTreeSet<Characteristic>,
+    request: OtaRequest,
+) {
+    use crate::update::ota::{self, OTA_CTRL_UUID, OTA_DATA_UUID};
+    let find = |text: &str| {
+        Uuid::parse_str(text)
+            .ok()
+            .and_then(|uuid| by_uuid(all, uuid))
+    };
+    let (Some(control), Some(data)) = (find(OTA_CTRL_UUID), find(OTA_DATA_UUID)) else {
+        return request.refuse("this pad's firmware has no wireless update service");
+    };
+    let mut pad = BleOta {
+        peripheral,
+        control,
+        data,
+    };
+    let OtaRequest {
+        version,
+        size,
+        sha256,
+        key_id,
+        signature,
+        path,
+        mut progress,
+        cancel,
+        done,
+    } = request;
+    let result = ota::upload(
+        &mut pad,
+        &version,
+        size,
+        &sha256,
+        &key_id,
+        &signature,
+        &path,
+        &mut *progress,
+        &cancel,
+    )
+    .await;
+    let _ = done.send(result);
+}
+
+struct BleOta<'a> {
+    peripheral: &'a Peripheral,
+    control: Characteristic,
+    data: Characteristic,
+}
+
+impl crate::update::ota::OtaLink for BleOta<'_> {
+    async fn write_control(&mut self, text: &str) -> Result<(), String> {
+        self.peripheral
+            .write(&self.control, text.as_bytes(), WriteType::WithResponse)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn read_control(&mut self) -> Result<String, String> {
+        let bytes = self
+            .peripheral
+            .read(&self.control)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&bytes).trim().to_string())
+    }
+
+    async fn write_data(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let kind = if self
+            .data
+            .properties
+            .contains(CharPropFlags::WRITE_WITHOUT_RESPONSE)
+        {
+            WriteType::WithoutResponse
+        } else {
+            WriteType::WithResponse
+        };
+        self.peripheral
+            .write(&self.data, bytes, kind)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn sleep(&mut self, time: Duration) {
+        tokio::time::sleep(time).await;
+    }
 }
 
 fn by_uuid(all: &std::collections::BTreeSet<Characteristic>, uuid: Uuid) -> Option<Characteristic> {
@@ -386,6 +537,9 @@ async fn wait_interrupt(commands: &mut CommandRx) -> End {
         match commands.recv().await {
             Some(BleCommand::Stop) | None => return End::Stop,
             Some(BleCommand::Release) => return End::Release,
+            Some(BleCommand::Ota(request)) => {
+                request.refuse("the pad is not connected over Bluetooth yet");
+            }
             Some(_) => {}
         }
     }

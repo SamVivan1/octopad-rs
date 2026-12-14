@@ -120,7 +120,15 @@ impl Core {
             ));
             state.refresh_ble_initial();
             match BleHandle::spawn(state.ble_initial.clone()) {
-                Ok(handle) => state.ble_io = Some(handle),
+                Ok(handle) => {
+                    *state
+                        .update_rt
+                        .ble_slot()
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                        Some(handle.ota_sender());
+                    state.ble_io = Some(handle);
+                }
                 Err(error) => state.ble.detail = Some(format!("bluetooth unavailable: {error}")),
             }
         }
@@ -133,6 +141,7 @@ impl Core {
             let platform = crate::platform::create();
             state.ha_rt.enable_network();
             state.ha_rt.start();
+            state.update_rt.set_commands(command_tx.clone());
             state.update_rt.enable_network();
             state.update_rt.start();
             state.jobs = start_action_runner(platform.system, &state, &command_tx, &subscribers);

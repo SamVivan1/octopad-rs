@@ -10,6 +10,14 @@ use serde::{Deserialize, Serialize};
 use crate::config::{Action, InputLinkPolicy, Trigger};
 use crate::protocol::TransportLink;
 
+/// How a firmware image reaches the pad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FirmwareTransport {
+    Ble,
+    Usb,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TimingField {
@@ -148,7 +156,10 @@ pub enum Command {
     // ---- updates ---------------------------------------------------------
     CheckUpdates,
     InstallAppUpdate,
-    InstallFirmware,
+    /// Update the pad: over Bluetooth, or over USB (also the recovery path).
+    InstallFirmware {
+        transport: FirmwareTransport,
+    },
     CancelUpdate,
 
     // ---- lifecycle -------------------------------------------------------
@@ -195,7 +206,7 @@ impl Command {
             Self::RefreshAudioOutputs => "refreshAudioOutputs",
             Self::CheckUpdates => "checkUpdates",
             Self::InstallAppUpdate => "installAppUpdate",
-            Self::InstallFirmware => "installFirmware",
+            Self::InstallFirmware { .. } => "installFirmware",
             Self::CancelUpdate => "cancelUpdate",
             Self::Quit => "quit",
         }

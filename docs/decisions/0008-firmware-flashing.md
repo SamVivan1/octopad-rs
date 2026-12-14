@@ -1,6 +1,6 @@
 # 0008 — How `espflash` is driven for USB OTA
 
-**Status:** open — decide in M5 before M5-04
+**Status:** accepted (M5-04)
 
 ## Context
 
@@ -28,5 +28,24 @@ foreign ESP32-C3.
 
 ## Decision
 
-_Not decided._ Record it here, with the measured binary-size/dependency impact,
-before M5-04.
+Drive an **external flasher binary**, and use the one the Python updater
+already uses: `esptool`, with the same arguments
+(`--chip esp32c3 --port <port> write_flash 0xe000 <blank otadata> 0x10000
+<image>`). This is the "bundled binary" option with the tool that produced the
+bytes users have flashed so far, so criterion 1 holds by construction.
+
+- `espflash` as a library is rejected: a large dependency tree for a path that
+  runs rarely.
+- The program is found on `PATH`, or through `OCTOPAD_ESPTOOL`. A missing tool
+  is reported as "esptool is not installed"; shipping it with the installer is
+  a packaging task, not a code one.
+- Only the board whose USB serial number is in `pad_usb_serial` (written after
+  it answered `WHO`) is ever written; the serial port is released before the
+  flash and taken back afterwards, also on failure.
+- A cancel counts only before esptool starts: it cannot stop halfway.
+
+## Consequences
+
+- No new Rust dependency.
+- The flash itself is exercised only by a fake in tests; nothing in the suite
+  writes to a real board.

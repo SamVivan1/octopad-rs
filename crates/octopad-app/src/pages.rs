@@ -1365,13 +1365,25 @@ impl OctoPadApp {
             ));
         }
         if firmware_ready {
-            actions = actions.child(self.action_button(
-                "install-firmware",
-                "Update pad firmware",
-                false,
-                Command::InstallFirmware,
-                cx,
-            ));
+            actions = actions
+                .child(self.action_button(
+                    "install-firmware-ble",
+                    "Update pad (Bluetooth)",
+                    false,
+                    Command::InstallFirmware {
+                        transport: octopad_core::FirmwareTransport::Ble,
+                    },
+                    cx,
+                ))
+                .child(self.action_button(
+                    "install-firmware-usb",
+                    "Flash pad (USB)",
+                    false,
+                    Command::InstallFirmware {
+                        transport: octopad_core::FirmwareTransport::Usb,
+                    },
+                    cx,
+                ));
         }
         if matches!(updates.phase.as_str(), "downloading" | "installing") {
             actions = actions.child(self.action_button(

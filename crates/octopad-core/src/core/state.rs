@@ -344,7 +344,7 @@ impl AppState {
             | Command::CallHaService { .. } => handlers::home_assistant::handle(self, command),
             Command::CheckUpdates
             | Command::InstallAppUpdate
-            | Command::InstallFirmware
+            | Command::InstallFirmware { .. }
             | Command::CancelUpdate => handlers::update::handle(self, command),
         };
         self.refresh_dirty();

@@ -40,7 +40,7 @@ pub mod storage;
 pub mod transport;
 pub mod update;
 
-pub use command::{Command, TimingField};
+pub use command::{Command, FirmwareTransport, TimingField};
 pub use config::{Action, Button, Config, InputLinkPolicy, Mode, ModeId, Trigger, TriggerSlot};
 pub use core::{Core, CoreOptions, Update};
 pub use error::{CoreError, Problem};
