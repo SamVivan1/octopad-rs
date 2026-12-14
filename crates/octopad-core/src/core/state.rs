@@ -1,5 +1,6 @@
 //! The worker-owned state and the rules that change it.
 
+use super::handlers;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,8 +10,8 @@ use crossbeam_channel::Sender;
 
 use super::info_console;
 use crate::actions::runner::Job;
-use crate::command::{Command, TimingField};
-use crate::config::{self, Action, Config, TriggerSlot, normalize_value};
+use crate::command::Command;
+use crate::config::{Action, Config, normalize_value};
 use crate::event::{Direction, Event, Level};
 use crate::link::LinkManager;
 use crate::protocol::{ButtonEvent, TransportLink};
@@ -586,319 +587,48 @@ impl AppState {
     }
 
     pub(super) fn apply(&mut self, command: Command) -> Vec<Event> {
-        let mut events = Vec::new();
-        match command {
-            Command::SetMode { index } => {
-                let index = (index as usize).min(self.config.modes.len().saturating_sub(1));
-                self.mode_index = index as u8;
-                self.config.active_mode_index = index as u8;
+        let events = match command {
+            Command::SetMode { .. }
+            | Command::SelectButton { .. }
+            | Command::SetLabel { .. }
+            | Command::SetAction { .. }
+            | Command::AddAction { .. }
+            | Command::RemoveAction { .. }
+            | Command::MoveAction { .. }
+            | Command::SetTiming { .. }
+            | Command::Save
+            | Command::ResetToDefault
+            | Command::ImportProfile { .. }
+            | Command::ImportProfileFile { .. }
+            | Command::ExportProfileFile { .. }
+            | Command::ExportProfile
+            | Command::SetInputLink { .. } => handlers::config::handle(self, command),
+            Command::ApplyBuiltInPreset { .. }
+            | Command::SavePreset { .. }
+            | Command::ApplyUserPreset { .. }
+            | Command::DeleteUserPreset { .. } => handlers::presets::handle(self, command),
+            Command::SetLinkConnected { .. }
+            | Command::SetHostSlot { .. }
+            | Command::SwitchHost { .. }
+            | Command::RenameDevice { .. }
+            | Command::ReleaseUsb
+            | Command::SelectUsbPort { .. }
+            | Command::ReconnectUsb
+            | Command::SyncFirmwareActions
+            | Command::Quit => handlers::device::handle(self, command),
+            Command::SendCommand { .. } => handlers::console::handle(self, command),
+            Command::RefreshAudioOutputs | Command::RescanApps => {
+                handlers::system::handle(self, command)
             }
-            Command::SelectButton { index } => {
-                self.selected_button = (index as usize).min(config::BUTTON_COUNT - 1) as u8;
-            }
-            Command::SetLabel { text } => {
-                if let Some(button) = self.button_mut() {
-                    button.label = text;
-                }
-                self.refresh_dirty();
-            }
-            Command::SetAction {
-                trigger,
-                index,
-                action,
-            } => {
-                if let Some(button) = self.button_mut() {
-                    let mut actions = button.actions(trigger);
-                    if index < actions.len() {
-                        actions[index] = action;
-                    } else {
-                        actions.push(action);
-                    }
-                    *button.slot_mut(trigger) = TriggerSlot::from_actions(actions);
-                }
-                self.refresh_dirty();
-            }
-            Command::AddAction { trigger, action } => {
-                if let Some(button) = self.button_mut() {
-                    let mut actions = button.actions(trigger);
-                    actions.push(action.unwrap_or_else(|| config::default_action("none")));
-                    *button.slot_mut(trigger) = TriggerSlot::from_actions(actions);
-                }
-                self.refresh_dirty();
-            }
-            Command::RemoveAction { trigger, index } => {
-                if let Some(button) = self.button_mut() {
-                    let mut actions = button.actions(trigger);
-                    if index < actions.len() {
-                        actions.remove(index);
-                    }
-                    if actions.is_empty() {
-                        actions.push(Action::none());
-                    }
-                    *button.slot_mut(trigger) = TriggerSlot::from_actions(actions);
-                }
-                self.refresh_dirty();
-            }
-            Command::MoveAction {
-                trigger,
-                index,
-                delta,
-            } => {
-                if let Some(button) = self.button_mut() {
-                    let mut actions = button.actions(trigger);
-                    if let Some(target) = index.checked_add_signed(delta as isize)
-                        && index < actions.len()
-                        && target < actions.len()
-                    {
-                        actions.swap(index, target);
-                        *button.slot_mut(trigger) = TriggerSlot::from_actions(actions);
-                    }
-                }
-                self.refresh_dirty();
-            }
-            Command::SetTiming { field, value } => {
-                let (label, range) = match field {
-                    TimingField::DebounceMs => ("Debounce", 0..=200),
-                    TimingField::ClickTimeoutMs => ("Click timeout", 50..=2000),
-                    TimingField::HoldTimeoutMs => ("Hold timeout", 100..=3000),
-                };
-                if !range.contains(&value) {
-                    events.push(Event::failed(format!(
-                        "{label} must be {}-{} ms",
-                        range.start(),
-                        range.end()
-                    )));
-                } else {
-                    match field {
-                        TimingField::DebounceMs => self.config.debounce_ms = value,
-                        TimingField::ClickTimeoutMs => self.config.click_timeout_ms = value,
-                        TimingField::HoldTimeoutMs => self.config.hold_timeout_ms = value,
-                    }
-                    self.refresh_dirty();
-                    // The pad is authoritative: write it when one is connected.
-                    if self.serial.connected || self.ble.connected {
-                        let line = crate::protocol::timing_command(&self.config);
-                        events.extend(self.send_events(&line));
-                    }
-                }
-            }
-            Command::Save => match storage::save_config(&self.paths, &self.config) {
-                Ok(()) => {
-                    self.mark_saved();
-                    events.push(Event::toast(Level::Success, "Configuration saved"));
-                }
-                Err(error) => events.push(Event::failed(error.to_string())),
-            },
-            Command::ResetToDefault => {
-                let slot = self.config.host_slot;
-                self.config = config::default_config();
-                self.config.host_slot = slot;
-                self.active_preset = None;
-                self.mode_index = 0;
-                self.refresh_dirty();
-                events.push(Event::toast(Level::Info, "Factory configuration loaded"));
-            }
-            Command::ApplyBuiltInPreset { id } => {
-                let value = config::apply_builtin_preset(&id);
-                if let Some(config) = Config::from_value(&value) {
-                    self.replace_config(config, "built-in preset");
-                    self.active_preset = None;
-                    events.push(Event::toast(
-                        Level::Info,
-                        "Built-in preset applied - save to keep it",
-                    ));
-                }
-            }
-            Command::SavePreset { name, overwrite } => {
-                let preset_name = if name.trim().is_empty() && overwrite {
-                    self.active_preset.clone()
-                } else {
-                    Some(storage::preset_slug(&name))
-                };
-                let Some(preset_name) = preset_name else {
-                    events.push(Event::failed("A preset needs a name"));
-                    return events;
-                };
-                let mut snapshot = self.config.to_value();
-                if let Some(object) = snapshot.as_object_mut() {
-                    object.remove("activePreset");
-                    object.remove("hostSlot");
-                }
-                match storage::save_preset(&self.paths, &preset_name, &snapshot) {
-                    Ok(()) => {
-                        *self.preset_cache.borrow_mut() = None;
-                        self.active_preset = Some(preset_name.clone());
-                        self.config.active_preset = Some(preset_name);
-                        if let Err(error) = storage::save_config(&self.paths, &self.config) {
-                            events.push(Event::failed(error.to_string()));
-                        }
-                        self.mark_saved();
-                        self.user_presets = storage::list_presets(&self.paths);
-                        events.push(Event::toast(Level::Success, "Preset saved"));
-                    }
-                    Err(error) => events.push(Event::failed(error.to_string())),
-                }
-            }
-            Command::ApplyUserPreset { name } => match storage::load_preset(&self.paths, &name) {
-                Some(value) => {
-                    let mut value = normalize_value(value);
-                    if let Some(object) = value.as_object_mut() {
-                        object.insert("activePreset".into(), serde_json::json!(name));
-                    }
-                    if let Some(config) = Config::from_value(&value) {
-                        self.replace_config(config, "user preset");
-                        self.active_preset = Some(name.clone());
-                        self.config.active_preset = Some(name);
-                        events.push(Event::toast(Level::Info, "Preset loaded - save to keep it"));
-                    }
-                }
-                None => events.push(Event::failed(format!("Preset '{name}' not found"))),
-            },
-            Command::DeleteUserPreset { name } => {
-                if storage::delete_preset(&self.paths, &name) {
-                    *self.preset_cache.borrow_mut() = None;
-                    self.user_presets = storage::list_presets(&self.paths);
-                    if self.active_preset.as_deref() == Some(name.as_str()) {
-                        self.active_preset = None;
-                        self.config.active_preset = None;
-                        let _ = storage::save_config(&self.paths, &self.config);
-                        self.mark_saved();
-                    }
-                    events.push(Event::toast(Level::Info, "Preset deleted"));
-                } else {
-                    events.push(Event::failed(format!("Preset '{name}' not found")));
-                }
-            }
-            Command::ImportProfile { text } => {
-                events.push(self.import_text(&text, "Profile"));
-            }
-            Command::ImportProfileFile { path } => {
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.display().to_string());
-                match std::fs::read_to_string(&path) {
-                    Ok(text) => events.push(self.import_text(&text, &name)),
-                    Err(error) => events.push(Event::failed(format!(
-                        "Could not read {}: {error}",
-                        path.display()
-                    ))),
-                }
-            }
-            Command::ExportProfileFile { path } => {
-                match storage::export_profile(&path, &self.config) {
-                    Ok(()) => events.push(Event::toast(
-                        Level::Info,
-                        format!("Exported profile to {}", path.display()),
-                    )),
-                    Err(error) => events.push(Event::failed(format!(
-                        "Could not export to {}: {error}",
-                        path.display()
-                    ))),
-                }
-            }
-            Command::ExportProfile => {
-                events.push(Event::ProfileExported {
-                    text: serde_json::to_string_pretty(&self.config.to_value()).unwrap_or_default(),
-                });
-            }
-            Command::SetInputLink { policy } => {
-                self.links.set_policy(policy);
-                self.config.input_link = policy;
-                self.saved_config.input_link = policy;
-                if let Err(error) = storage::save_config(&self.paths, &self.config) {
-                    events.push(Event::failed(error.to_string()));
-                }
-                self.refresh_dirty();
-            }
-            Command::SetLinkConnected { link, connected } => {
-                self.links.set_connected(link, connected);
-                let (slot, active) = match link {
-                    TransportLink::Wired => (&mut self.serial, self.links.active_link()),
-                    TransportLink::Bluetooth => (&mut self.ble, self.links.active_link()),
-                };
-                slot.connected = connected;
-                if !connected {
-                    slot.detail = None;
-                }
-                let _ = active;
-            }
-            Command::SetHostSlot { slot } => {
-                let slot = u8::from(slot > 0);
-                let mut stored = storage::load_config(&self.paths).config;
-                stored.host_slot = slot;
-                if let Err(error) = storage::save_config(&self.paths, &stored) {
-                    events.push(Event::failed(error.to_string()));
-                }
-                self.config.host_slot = slot;
-                self.saved_config.host_slot = slot;
-            }
-            Command::SwitchHost { slot } => {
-                let line = crate::protocol::host_command(slot);
-                events.extend(self.send_events(&line));
-            }
-            Command::SendCommand { line } => events.extend(self.send_events(&line)),
-            Command::RenameDevice { name } => match crate::protocol::name_command(&name) {
-                Some(line) => events.extend(self.send_events(&line)),
-                None => events.push(Event::failed("A device name needs 1-24 characters")),
-            },
-            Command::ReleaseUsb => {
-                if let Some(manager) = self.serial_io.as_mut() {
-                    manager.release();
-                }
-                self.serial = TransportState::default();
-                self.links.set_connected(TransportLink::Wired, false);
-                events.push(Event::toast(Level::Info, "USB port released"));
-            }
-            Command::SelectUsbPort { name } => {
-                if let Some(manager) = self.serial_io.as_mut() {
-                    manager.select(name.clone());
-                }
-                self.serial = TransportState::default();
-                self.links.set_connected(TransportLink::Wired, false);
-                self.forget_device_if_unplugged();
-                events.push(Event::toast(
-                    Level::Info,
-                    match name {
-                        Some(name) => format!("Looking for the pad on {name}"),
-                        None => "Looking for the pad on any USB port".into(),
-                    },
-                ));
-            }
-            Command::ReconnectUsb => {
-                if let Some(manager) = self.serial_io.as_mut() {
-                    manager.reconnect();
-                }
-                events.push(Event::toast(Level::Info, "Looking for the pad over USB"));
-            }
-            Command::SyncFirmwareActions => events.extend(self.start_sync(Instant::now())),
             Command::SetHaCredentials { .. }
             | Command::TestHaConnection
             | Command::ReloadEntities { .. }
-            | Command::CallHaService { .. } => events.push(Event::Unsupported {
-                command: "home assistant - lands in M4".into(),
-            }),
-            Command::RefreshAudioOutputs => self.audio_outputs = (self.outputs_source)(),
-            Command::RescanApps => {
-                self.apps = (self.apps_source)();
-                events.push(Event::toast(
-                    Level::Info,
-                    format!("Found {} applications", self.apps.len()),
-                ));
-            }
+            | Command::CallHaService { .. } => handlers::home_assistant::handle(self, command),
             Command::CheckUpdates
             | Command::InstallAppUpdate
             | Command::InstallFirmware
-            | Command::CancelUpdate => events.push(Event::Unsupported {
-                command: "updates - land in M5".into(),
-            }),
-            Command::Quit => {
-                if let Some(manager) = self.serial_io.as_mut() {
-                    manager.close();
-                }
-                events.push(Event::Quit);
-            }
-        }
+            | Command::CancelUpdate => handlers::update::handle(self, command),
+        };
         self.refresh_dirty();
         self.refresh_ble_initial();
         events

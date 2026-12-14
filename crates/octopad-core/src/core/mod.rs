@@ -11,6 +11,7 @@
 //! }
 //! ```
 
+mod handlers;
 mod state;
 #[cfg(test)]
 mod tests;
