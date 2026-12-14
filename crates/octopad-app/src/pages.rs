@@ -1219,7 +1219,7 @@ impl OctoPadApp {
                     .child(muted_text(
                         &p,
                         &format!(
-                            "OctoPad v{} (Rust). Native app for an 8-key macropad with Home Assistant and local actions. MIT License - SamVivan and the OctoPad contributors.",
+                            "OctoPad v{}. Native app for an 8-key macropad with Home Assistant and local actions. MIT License - SamVivan and the OctoPad contributors.",
                             self.snapshot.app_version
                         ),
                     )),

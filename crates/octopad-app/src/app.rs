@@ -90,6 +90,8 @@ pub struct OctoPadApp {
     pub(crate) console_scroll: ScrollHandle,
     /// `None` when the system gave no tray icon; closing then really closes.
     tray: Option<Tray>,
+    /// The brand mark shown in the title bar.
+    logo: Arc<Image>,
     /// Set while the unsaved-changes prompt is open.
     pub(crate) asking: Option<Pending>,
     /// The prompt's dialog has been put on screen for `asking`.
@@ -237,6 +239,10 @@ impl OctoPadApp {
             console_paused: false,
             console_scroll: ScrollHandle::new(),
             tray,
+            logo: Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                include_bytes!("../assets/octopad-128.png").to_vec(),
+            )),
             asking: None,
             prompt_shown: false,
             saving_for: None,
@@ -581,7 +587,8 @@ impl OctoPadApp {
                 .child(
                     h_flex()
                         .gap_2()
-                        .items_baseline()
+                        .items_center()
+                        .child(img(self.logo.clone()).size(px(24.)))
                         .child(div().text_base().text_color(p.text()).child("OctoPad"))
                         .child(
                             div().text_xs().text_color(p.muted()).child(

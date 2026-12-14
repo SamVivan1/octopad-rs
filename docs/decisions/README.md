@@ -19,5 +19,6 @@ consequences, alternatives rejected.
 | [0012](0012-ureq-http.md) | `ureq` for Home Assistant HTTP | accepted |
 | [0013](0013-ring-and-base64.md) | `ring` and `base64` for the signed update feed | accepted |
 | [0014](0014-gtk-for-the-linux-tray.md) | `gtk` for the Linux tray | accepted |
+| [0015](0015-winresource-for-the-exe-icon.md) | `winresource` for the Windows executable icon | accepted |
 
 A dependency that does not appear in an ADR needs one before it is merged.

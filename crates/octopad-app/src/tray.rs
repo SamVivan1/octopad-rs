@@ -163,24 +163,17 @@ fn tooltip(health: Health) -> &'static str {
     }
 }
 
-/// A round dot in the status colour; no image files to ship.
+/// The pad's own mark in the status colour: green connected, amber checking,
+/// red off, as in the Python app's tray. The pixels are rendered from
+/// `assets/tray-*.svg` ahead of time (see `assets/README.md`).
 fn glyph(health: Health) -> Icon {
-    let (r, g, b) = match health {
-        Health::Connected => (0x2e, 0xc2, 0x7e),
-        Health::Checking => (0xf5, 0xc2, 0x11),
-        Health::Off => (0x8a, 0x8f, 0x98),
+    const SIZE: u32 = 64;
+    let rgba: &[u8] = match health {
+        Health::Connected => include_bytes!("../assets/tray-connected.rgba"),
+        Health::Checking => include_bytes!("../assets/tray-checking.rgba"),
+        Health::Off => include_bytes!("../assets/tray-off.rgba"),
     };
-    const SIZE: u32 = 32;
-    let centre = (SIZE as f32 - 1.0) / 2.0;
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let distance = ((x as f32 - centre).powi(2) + (y as f32 - centre).powi(2)).sqrt();
-            let alpha = (14.5 - distance).clamp(0.0, 1.0);
-            rgba.extend_from_slice(&[r, g, b, (alpha * 255.0) as u8]);
-        }
-    }
-    Icon::from_rgba(rgba, SIZE, SIZE).expect("32x32 RGBA is a valid icon")
+    Icon::from_rgba(rgba.to_vec(), SIZE, SIZE).expect("64x64 RGBA is a valid icon")
 }
 
 fn policy_id(policy: InputLinkPolicy) -> String {

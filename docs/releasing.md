@@ -1,4 +1,4 @@
-# Releasing OctoPad (Rust)
+# Releasing OctoPad (Rust rewrite)
 
 There is nothing to do by hand. `.github/workflows/ci.yml` runs on every push
 to `main`:
@@ -10,7 +10,7 @@ to `main`:
 
 A release holds:
 
-- `OctoPad-Rust-Setup-<version>.exe`: Windows installer (per user, no admin).
+- `OctoPad-Setup-<version>.exe`: Windows installer (per user, no admin).
 - `octopad_<version>_amd64.deb`: Debian/Ubuntu (`sudo apt install ./octopad_…deb`).
 - `octopad-<version>-linux-x86_64.tar.gz`: other Linux (`install.sh` inside).
 - `SHA256SUMS.txt`, `latest.json`, `latest.json.sig`.

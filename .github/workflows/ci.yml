@@ -74,7 +74,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: dist/OctoPad-Rust-Setup-*.exe
+          path: dist/OctoPad-Setup-*.exe
           if-no-files-found: error
 
   linux:
@@ -121,7 +121,7 @@ jobs:
           python3 packaging/release/release_manifest.py \
             --version "$VERSION" --tag "v$VERSION" \
             --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION" \
-            --windows "dist/OctoPad-Rust-Setup-$VERSION.exe" \
+            --windows "dist/OctoPad-Setup-$VERSION.exe" \
             --key "$key" --out dist
           rm -f "$key"
           python3 packaging/release/release_manifest.py --verify dist
@@ -135,12 +135,12 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "::error::$tag already exists"; exit 1
           fi
-          (cd dist && sha256sum OctoPad-Rust-Setup-*.exe octopad_*.deb octopad-*.tar.gz > SHA256SUMS.txt)
+          (cd dist && sha256sum OctoPad-Setup-*.exe octopad_*.deb octopad-*.tar.gz > SHA256SUMS.txt)
           # Draft, upload everything, publish last: the app never sees a
           # half-uploaded release.
           gh release create "$tag" --draft --target "$GITHUB_SHA" --generate-notes \
-            --title "OctoPad (Rust) $VERSION" \
-            --notes "Windows: run OctoPad-Rust-Setup-$VERSION.exe (installed apps update themselves). Debian/Ubuntu: sudo apt install ./octopad_${VERSION}_amd64.deb. Other Linux: unpack the .tar.gz and run install.sh."
-          gh release upload "$tag" dist/OctoPad-Rust-Setup-*.exe dist/octopad_*.deb dist/octopad-*.tar.gz \
+            --title "OctoPad $VERSION" \
+            --notes "Windows: run OctoPad-Setup-$VERSION.exe (installed apps update themselves). Debian/Ubuntu: sudo apt install ./octopad_${VERSION}_amd64.deb. Other Linux: unpack the .tar.gz and run install.sh."
+          gh release upload "$tag" dist/OctoPad-Setup-*.exe dist/octopad_*.deb dist/octopad-*.tar.gz \
             dist/SHA256SUMS.txt dist/latest.json dist/latest.json.sig
           gh release edit "$tag" --draft=false --latest

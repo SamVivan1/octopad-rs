@@ -12,7 +12,7 @@
 
 [Setup]
 AppId={{3017AAB3-72FF-49B2-A7DC-70394FAF8B3E}
-AppName=OctoPad (Rust)
+AppName=OctoPad
 AppVersion={#MyVersion}
 AppPublisher=SamVivan and the OctoPad contributors
 AppPublisherURL=https://github.com/SamVivan1/octopad-rs
@@ -25,10 +25,11 @@ ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\octopad-app.exe
+SetupIconFile=..\..\crates\octopad-app\assets\octopad.ico
 Compression=lzma2
 SolidCompression=yes
 OutputDir=Output
-OutputBaseFilename=OctoPad-Rust-Setup-{#MyVersion}
+OutputBaseFilename=OctoPad-Setup-{#MyVersion}
 
 [Files]
 Source: "{#MyExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -37,10 +38,10 @@ Source: "{#MyExe}"; DestDir: "{app}"; Flags: ignoreversion
 Name: "autostart"; Description: "Start OctoPad in the tray when I sign in"
 
 [Icons]
-Name: "{userprograms}\OctoPad (Rust)"; Filename: "{app}\octopad-app.exe"
+Name: "{userprograms}\OctoPad"; Filename: "{app}\octopad-app.exe"
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "OctoPad Rust"; ValueData: """{app}\octopad-app.exe"" --hidden"; Tasks: autostart; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "OctoPad"; ValueData: """{app}\octopad-app.exe"" --hidden"; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
 ; No skipifsilent: this is what restarts the app after an in-app update.
