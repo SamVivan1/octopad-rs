@@ -116,8 +116,45 @@ atomic (temporary file + rename) so a crash cannot leave a half-written
 | `semver` | version parsing/comparison for updates, including dev builds |
 | `storage` | shared paths, atomic save, preset slugs, lenient load with reported problems |
 | `command` / `snapshot` / `event` | the UI contract |
-| `core` | the worker thread and the dispatch of every command |
+| `core` | the worker thread; see "The `core` folder" below |
+| `platform` | everything operating-system specific: `create()` (system actions, audio and app listers), `data_dir()`, `windows/`, `fallback.rs` |
 | `error` | `CoreError`, `Problem` |
+
+## The `core` folder
+
+| File | Responsibility |
+|------|----------------|
+| `core/mod.rs` | public API: `Core`, `CoreOptions`, `Update`, the worker loop, `broadcast`/`publish` |
+| `core/state.rs` | `AppState`: configuration, dirty tracking, snapshot building, the `apply()` router |
+| `core/device_io.rs` | everything that talks to the pad: lines in and out, presses, serial and BLE polling, action-table sync |
+| `core/handlers/*.rs` | one `handle(state, command)` per group of `Command`s: `config`, `presets`, `device`, `console`, `system`, `home_assistant`, `update` |
+| `core/tests/*.rs` | tests per area; shared fakes and helpers in `common.rs` |
+
+`core` contains no `#[cfg]` outside tests: operating-system choices are made in
+`platform::create()` and `platform::data_dir()`.
+
+### How to add a command group
+
+1. Add the variants to `Command` (and `Event` if the UI must be told something).
+2. Add `core/handlers/<group>.rs` with `pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Event>`
+   and declare it in `core/handlers/mod.rs`.
+3. List the new variants in the `match` of `AppState::apply` (the compiler
+   rejects a variant that no group handles).
+4. Add tests in `core/tests/<group>.rs`. A feature that is not implemented yet
+   answers `Event::Unsupported`, as `handlers/home_assistant.rs` does.
+
+### How to add a platform
+
+1. Add `platform/<os>/mod.rs` implementing `SystemActions` (any method that
+   cannot work answers `ActionResult::fail` with an honest message).
+2. Add a `#[cfg(<os>)]` branch to `platform::create()` (system actions, audio
+   output lister, application lister) and to `platform::data_dir()`.
+3. Gate the OS crates with `[target.'cfg(<os>)'.dependencies]` in
+   `crates/octopad-core/Cargo.toml`; `cargo tree --target <triple> -i windows`
+   must find nothing on other targets.
+4. In `octopad-app`, add `shell/<os>.rs` next to `shell/windows.rs` and
+   `shell/fallback.rs` (single instance and showing/hiding the window).
+   `app.rs` and `pages.rs` must stay free of OS code.
 
 ## Input links
 
@@ -158,6 +195,8 @@ This is pure logic with no I/O, which is why the ported test set from
 | M3 | `apps` scanner, import/export via file picker in the app, tray via GPUI |
 | M4 | `home_assistant` client, `HaState` becomes real |
 | M5 | `update` module: signed feed, download, OTA over USB/BLE |
+| M6 | Linux implementations behind `platform/` and `octopad-app/src/shell/` (the seam was built in M7) |
+| M7 | refactor only: `core/` split, `platform::create()`, `shell/` |
 
 The UI only has to grow controls; none of these milestones should need a change
 to how the window gets its state.

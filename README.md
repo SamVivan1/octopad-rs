@@ -34,7 +34,7 @@ the Python behaviour (64 core tests), and the window renders it.
 | M4 | Home Assistant (entities, services, webhooks) | planned |
 | M5 | updates: signed feed, app update, OTA over USB and BLE | planned |
 | M6 | Linux: transports, actions, tray, packaging | planned |
-| M7 | modular core: split `core.rs`, one platform seam, core builds for Linux (before M6) | planned |
+| M7 | modular core: `core/` split, one platform seam, shell seam (before M6) | done except the Linux build check (M7-07) |
 
 Task-level progress lives in [`docs/milestones/`](docs/milestones/); the
 user-facing truth is [`docs/parity-checklist.md`](docs/parity-checklist.md).
