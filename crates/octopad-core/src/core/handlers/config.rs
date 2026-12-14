@@ -161,6 +161,7 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
                 events.push(Event::failed(error.to_string()));
             }
             state.refresh_dirty();
+            events.extend(state.send_line(crate::protocol::link_command(policy)).ok());
         }
         _ => unreachable!("apply() routes only this group here"),
     }

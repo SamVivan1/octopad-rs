@@ -2,6 +2,7 @@
 
 use super::common::*;
 use crate::command::TimingField;
+use crate::config::InputLinkPolicy;
 use crate::core::*;
 use crate::snapshot::DeviceState;
 
@@ -53,7 +54,7 @@ fn identity_is_forgotten_when_every_link_is_gone() {
 }
 
 #[test]
-fn connecting_over_usb_pushes_timing_then_info() {
+fn connecting_over_usb_pushes_timing_link_then_info() {
     let wire: Wire = Arc::default();
     let mut state = state();
     state.serial_io = Some(SerialManager::new(
@@ -61,7 +62,10 @@ fn connecting_over_usb_pushes_timing_then_info() {
         std::env::temp_dir().join("octopad-wire-first"),
     ));
     state.poll_serial(Instant::now());
-    assert_eq!(*wire.lock().unwrap(), ["TIMING:25,250,450", "INFO"]);
+    assert_eq!(
+        *wire.lock().unwrap(),
+        ["TIMING:25,250,450", "LINK:AUTO", "INFO"]
+    );
 }
 
 #[test]
@@ -124,4 +128,14 @@ fn replies_update_the_snapshot_and_refusals_surface() {
     assert_eq!(state.device.timing, Some([30, 250, 450]));
     let events = state.on_line(TransportLink::Wired, "HOST:ERR".into());
     assert!(failed(&events).is_some_and(|m| m.contains("HOST:ERR")));
+}
+
+#[test]
+fn changing_the_input_link_policy_tells_the_pad() {
+    let (mut state, wire) = connected_state();
+    let before = wire.lock().unwrap().len();
+    state.apply(Command::SetInputLink {
+        policy: InputLinkPolicy::Bluetooth,
+    });
+    assert_eq!(wire.lock().unwrap()[before..], ["LINK:BLE"]);
 }

@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, ModeId, Trigger};
+use crate::config::{Config, InputLinkPolicy, ModeId, Trigger};
 
 pub const BRAND_TAG: &str = "OCTOPAD";
 
@@ -229,6 +229,17 @@ pub fn is_error_reply(line: &str) -> bool {
         .any(|key| upper.starts_with(&format!("{key}:ERR")))
 }
 
+/// The firmware command that mirrors an input-link policy. The pad sends
+/// button events only to the transport its policy names when both carry the
+/// app, so it must agree with the host or presses are ignored.
+pub fn link_command(policy: InputLinkPolicy) -> &'static str {
+    match policy {
+        InputLinkPolicy::Auto => "LINK:AUTO",
+        InputLinkPolicy::Wired => "LINK:USB",
+        InputLinkPolicy::Bluetooth => "LINK:BLE",
+    }
+}
+
 /// The firmware command that switches the pad to a host (protocol is 1-based).
 pub fn host_command(slot: u8) -> String {
     let slot = slot.min(1);
@@ -251,6 +262,13 @@ pub const PING: &str = "PING";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_command_mirrors_the_policy() {
+        assert_eq!(link_command(InputLinkPolicy::Auto), "LINK:AUTO");
+        assert_eq!(link_command(InputLinkPolicy::Wired), "LINK:USB");
+        assert_eq!(link_command(InputLinkPolicy::Bluetooth), "LINK:BLE");
+    }
 
     #[test]
     fn timing_replies_and_refusals() {

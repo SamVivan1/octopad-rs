@@ -18,6 +18,7 @@ impl AppState {
             return events;
         };
         let pending: Vec<BleEvent> = std::iter::from_fn(|| handle.try_event()).collect();
+        let mut sync_link = false;
         for event in pending {
             match event {
                 BleEvent::Connected { name, address } => {
@@ -26,6 +27,7 @@ impl AppState {
                         detail: Some(format!("{name} [{address}]")),
                     };
                     self.links.set_connected(TransportLink::Bluetooth, true);
+                    sync_link = true;
                     events.push(info_console(format!(
                         "[BLE] Connected to {name} [{address}]"
                     )));
@@ -47,6 +49,12 @@ impl AppState {
                 }
                 BleEvent::Backlog(line) => events.push(info_console(format!("[BLE cache] {line}"))),
             }
+        }
+        if sync_link {
+            // Tell the pad which transport should carry presses, or it keeps
+            // whatever an earlier session stored and the host ignores them.
+            let line = crate::protocol::link_command(self.links.policy());
+            events.extend(self.send_line(line).ok());
         }
         events
     }
@@ -319,7 +327,8 @@ impl AppState {
         // Learn the host slot and protocol; the reply feeds `on_line`.
         if ask_info {
             let timing = crate::protocol::timing_command(&self.config);
-            for line in [timing.as_str(), crate::protocol::INFO] {
+            let link = crate::protocol::link_command(self.links.policy());
+            for line in [timing.as_str(), link, crate::protocol::INFO] {
                 events.extend(self.send_line(line).ok());
             }
         }
