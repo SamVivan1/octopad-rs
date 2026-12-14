@@ -474,3 +474,69 @@ fn hardware_ble_reconnects_by_itself() {
     assert!(writes.iter().filter(|l| l.contains("TIMING")).count() >= 2);
     assert!(writes.iter().filter(|l| l.ends_with("INFO")).count() >= 2);
 }
+
+/// Flashes the pad's firmware over Bluetooth from the real signed feed.
+#[test]
+#[ignore = "flashes real firmware over Bluetooth"]
+fn hardware_ble_firmware_update() {
+    let mut options = CoreOptions::at(dir("ota"));
+    options.hardware = true;
+    let core = Core::start(options);
+    let wait_for = |what: &str, secs: u64, ready: &dyn Fn(&Snapshot) -> bool| {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < end {
+            if ready(&core.snapshot()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        panic!(
+            "timed out waiting for {what}: {:?}",
+            core.snapshot().updates
+        );
+    };
+    wait_for("BLE", 40, &|s| s.ble.connected);
+    wait_for("the pad's version", 20, &|s| {
+        s.device.firmware_version.is_some()
+    });
+    let before = core.snapshot().device.firmware_version.clone();
+    println!("pad firmware before: {before:?}");
+    core.send(Command::CheckUpdates);
+    wait_for("an offer", 60, &|s| {
+        s.updates.phase == "available" || s.updates.phase == "error"
+    });
+    let offered = core.snapshot().updates.clone();
+    println!("offer: {offered:?}");
+    assert!(
+        offered.firmware_version.is_some(),
+        "no firmware offered: {offered:?}"
+    );
+    core.send(Command::InstallFirmware {
+        transport: crate::command::FirmwareTransport::Ble,
+    });
+    let end = Instant::now() + Duration::from_secs(600);
+    let mut last = String::new();
+    while Instant::now() < end {
+        let updates = core.snapshot().updates.clone();
+        let line = format!(
+            "{} {:.0}% {}",
+            updates.phase,
+            updates.progress * 100.0,
+            updates.message
+        );
+        if line != last {
+            println!("{line}");
+            last = line;
+        }
+        if updates.phase == "done" || updates.phase == "error" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let after = core.snapshot();
+    println!(
+        "final: {:?} pad {:?}",
+        after.updates, after.device.firmware_version
+    );
+    assert_eq!(after.updates.phase, "done", "{:?}", after.updates);
+}

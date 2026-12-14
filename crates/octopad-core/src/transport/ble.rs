@@ -487,7 +487,10 @@ impl crate::update::ota::OtaLink for BleOta<'_> {
         self.peripheral
             .write(&self.control, text.as_bytes(), WriteType::WithResponse)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| {
+                let word = text.split(' ').next().unwrap_or_default();
+                format!("{word} ({} bytes): {e}", text.len())
+            })
     }
 
     async fn read_control(&mut self) -> Result<String, String> {
@@ -512,7 +515,7 @@ impl crate::update::ota::OtaLink for BleOta<'_> {
         self.peripheral
             .write(&self.data, bytes, kind)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| format!("data ({} bytes, {kind:?}): {e}", bytes.len()))
     }
 
     async fn sleep(&mut self, time: Duration) {

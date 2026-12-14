@@ -66,9 +66,12 @@ pub fn begin_command(
     )
 }
 
-/// Bytes per data write for a link with `mtu`: 20 to 514.
+/// Bytes per data write for a link with `mtu`: 20 to 512. The Python app caps
+/// at 514, but one attribute value cannot be longer than 512 bytes: on a link
+/// that negotiated 517 the pad answers ATT "invalid length" (0x0D) to a
+/// 514-byte write, seen on a real pad (M8-09).
 pub fn chunk_size(mtu: u64) -> usize {
-    (mtu.saturating_sub(3)).clamp(20, 514) as usize
+    (mtu.saturating_sub(3)).clamp(20, 512) as usize
 }
 
 fn parse_status(text: &str) -> (&str, Option<u64>) {
@@ -250,7 +253,7 @@ mod tests {
     fn chunk_size_follows_the_mtu_within_limits() {
         assert_eq!(chunk_size(23), 20);
         assert_eq!(chunk_size(100), 97);
-        assert_eq!(chunk_size(1000), 514);
+        assert_eq!(chunk_size(1000), 512);
         assert_eq!(chunk_size(0), 20);
     }
 

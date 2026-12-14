@@ -70,6 +70,12 @@ impl AppInstaller for SilentInstaller {
     }
 }
 
+/// The Python app version whose pad behaviour this app matches. A firmware
+/// image says which app it needs (`min_app`); the Rust app's own version
+/// (0.1.x) says nothing about that, so the check uses this instead. Raise it
+/// only after the new protocol features are ported.
+pub const PAD_PARITY_VERSION: &str = "2.9.2";
+
 /// The key of this app's asset in the manifest: `"rust-windows"` or
 /// `"rust-linux"`. The Python app owns `"windows"` and `"linux"` (its own
 /// installers), so the Rust app must never pick those up: a feed without a
@@ -102,6 +108,8 @@ pub struct UpdateRuntime {
     keys: Vec<(String, Vec<u8>)>,
     feed_url: String,
     current_version: String,
+    /// The version `min_app` is checked against ([`PAD_PARITY_VERSION`]).
+    parity_version: String,
     platform: &'static str,
     network: bool,
     shared: Arc<Mutex<Shared>>,
@@ -153,6 +161,8 @@ struct Job {
     keys: Vec<(String, Vec<u8>)>,
     feed_url: String,
     current_version: String,
+    /// The version `min_app` is checked against ([`PAD_PARITY_VERSION`]).
+    parity_version: String,
     platform: &'static str,
     shared: Arc<Mutex<Shared>>,
     cancel: Arc<AtomicBool>,
@@ -181,7 +191,11 @@ impl Job {
         let Some(manifest) = shared.manifest.clone() else {
             return;
         };
-        let app = newer(&manifest.version, &self.current_version).then(|| manifest.version.clone());
+        // The feed's app version belongs to the Python installers unless it
+        // carries an asset for this app.
+        let app = (manifest.app.contains_key(self.platform)
+            && newer(&manifest.version, &self.current_version))
+        .then(|| manifest.version.clone());
         let pad = shared
             .pad_version
             .clone()
@@ -331,7 +345,7 @@ impl Job {
         let Some(asset) = manifest.and_then(|m| m.firmware) else {
             return self.fail("no firmware update is available");
         };
-        if newer(&asset.min_app, &self.current_version) {
+        if newer(&asset.min_app, &self.parity_version) {
             return self.fail(&format!("update the app to {} first", asset.min_app));
         }
         match transport {
@@ -474,6 +488,7 @@ impl UpdateRuntime {
             keys: super::keys::app_public_keys(),
             feed_url: feed::FEED_URL.into(),
             current_version,
+            parity_version: PAD_PARITY_VERSION.into(),
             platform: platform_name(),
             network: false,
             shared: Arc::new(Mutex::new(Shared::default())),
@@ -503,6 +518,8 @@ impl UpdateRuntime {
         self.keys = keys;
         self.feed_url = url.into();
         self.platform = platform;
+        // Fixtures use their own version numbers for both sides.
+        self.parity_version = self.current_version.clone();
         self
     }
 
@@ -531,6 +548,7 @@ impl UpdateRuntime {
             keys: self.keys.clone(),
             feed_url: self.feed_url.clone(),
             current_version: self.current_version.clone(),
+            parity_version: self.parity_version.clone(),
             platform: self.platform,
             shared: self.shared.clone(),
             cancel: self.cancel.clone(),
