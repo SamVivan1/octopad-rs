@@ -145,3 +145,26 @@ fn a_press_with_no_link_up_is_ignored() {
     );
     assert_eq!(presses(&events), 0);
 }
+
+#[test]
+fn a_press_the_pad_typed_itself_is_shown_but_never_run_again() {
+    let mut state = state();
+    let jobs = jobs_channel(&mut state);
+    state.links.set_connected(TransportLink::Wired, true);
+    bind(
+        &mut state,
+        0,
+        0,
+        Trigger::Hold,
+        vec![Action::new("text").with("text", "hunter2")],
+    );
+    let events = state.on_line(
+        TransportLink::Wired,
+        "[DESKTOP] Button 1 -> HOLD (PAD)".into(),
+    );
+    assert_eq!(presses(&events), 1, "the window still sees the press");
+    assert!(events.iter().any(|e| matches!(e,
+        Event::Console { line, .. } if line.ends_with("(typed by the pad)"))));
+    state.flush_jobs();
+    assert!(jobs.try_recv().is_err(), "typing it again would type twice");
+}

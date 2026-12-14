@@ -155,3 +155,26 @@ fn the_theme_choice_is_remembered() {
         "the choice must survive a restart"
     );
 }
+
+#[test]
+fn the_app_opts_in_to_padtype_only_when_offered_and_not_yet_on() {
+    let (mut state, wire) = connected_state();
+    let before = wire.lock().unwrap().len();
+    // Older firmware lists no capabilities: nothing is sent.
+    state.on_line(
+        TransportLink::Wired,
+        "INFO:name=P,mode=DESKTOP,host=1,proto=2,version=2.9.3".into(),
+    );
+    assert_eq!(wire.lock().unwrap().len(), before);
+    // Offered, not on: ask for it.
+    let info = "INFO:name=P,mode=DESKTOP,host=1,proto=2,version=2.10.0,caps=padtype,capson=";
+    state.on_line(TransportLink::Wired, info.into());
+    assert_eq!(wire.lock().unwrap().last().unwrap(), "CAPS:padtype");
+    // Already on: do not ask again.
+    let sent = wire.lock().unwrap().len();
+    state.on_line(
+        TransportLink::Wired,
+        "INFO:name=P,mode=DESKTOP,host=1,proto=2,version=2.10.0,caps=padtype,capson=padtype".into(),
+    );
+    assert_eq!(wire.lock().unwrap().len(), sent);
+}

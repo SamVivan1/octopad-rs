@@ -64,6 +64,10 @@ pub struct Info {
     pub app: Option<bool>,
     /// `[debounce, click, hold]` in ms.
     pub timing: Option<[u32; 3]>,
+    /// Capabilities the firmware offers (`caps=`, `|` separated).
+    pub caps: Vec<String>,
+    /// Capabilities switched on for this connection (`capson=`).
+    pub caps_on: Vec<String>,
 }
 
 /// Parse `INFO:name=Pad,mode=DESKTOP,link=BLE,host=2,hosts=2,proto=2,app=1,…`.
@@ -97,10 +101,34 @@ pub fn parse_info(line: &str) -> Option<Info> {
             "click" => timing[1] = value.parse().ok(),
             "hold" => timing[2] = value.parse().ok(),
             "version" => info.version = value.trim_start_matches(['v', 'V']).to_string(),
+            "caps" => info.caps = split_caps(value),
+            "capson" => info.caps_on = split_caps(value),
             _ => {}
         }
     }
     Some(info)
+}
+
+fn split_caps(value: &str) -> Vec<String> {
+    value
+        .split('|')
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// The capability that makes the pad type keyboard actions itself.
+pub const CAP_PADTYPE: &str = "padtype";
+
+/// `CAPS:padtype`: switch the capability on for this connection.
+pub fn caps_command(name: &str) -> String {
+    format!("CAPS:{name}")
+}
+
+/// Whether the pad already typed this press itself (`… -> HOLD (PAD)`), so the
+/// app must not run it again.
+pub fn is_pad_typed(line: &str) -> bool {
+    line.to_ascii_uppercase().contains("(PAD)")
 }
 
 /// Parse a single event line (USB serial or BLE).
@@ -410,5 +438,31 @@ mod tests {
         assert_eq!(name_command("  Desk  "), Some("NAME:Desk".into()));
         assert_eq!(name_command(""), None);
         assert_eq!(name_command(&"x".repeat(25)), None);
+    }
+}
+
+#[cfg(test)]
+mod caps_tests {
+    use super::*;
+
+    #[test]
+    fn info_lists_offered_and_active_capabilities() {
+        let info = parse_info(
+            "INFO:name=P,mode=DESKTOP,host=1,version=2.10.0,caps=padtype|Future,capson=",
+        )
+        .unwrap();
+        assert_eq!(info.caps, ["padtype", "future"]);
+        assert!(info.caps_on.is_empty());
+        let old = parse_info("INFO:name=P,mode=DESKTOP,host=1,version=2.9.3").unwrap();
+        assert!(old.caps.is_empty());
+    }
+
+    #[test]
+    fn only_the_pad_marker_means_already_typed() {
+        assert!(is_pad_typed("[DESKTOP] Button 1 -> HOLD (PAD)"));
+        assert!(!is_pad_typed(
+            "[DESKTOP] Button 1 -> HOLD (LED Feedback Processed)"
+        ));
+        assert_eq!(caps_command(CAP_PADTYPE), "CAPS:padtype");
     }
 }

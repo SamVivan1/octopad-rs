@@ -1,7 +1,11 @@
 # Firmware as its own repository: the contract
 
-**Status:** draft for review. Nothing here is implemented yet; no code in this
-repository or in the Python repository changes until this is approved.
+**Status:** the split and the signed feed are done (`octopad-firmware`, key
+`fw-2027`). The `padtype` capability is implemented in firmware 2.10.0 (not
+released until tested on a locked session) and in the Rust app; the Python app
+never sends `CAPS`, so it behaves as before. The protocol text in
+`octopad-firmware/docs/protocol.md` is authoritative where it differs from this
+draft (INFO lists use `|`, and `capson=` shows the active grant).
 
 ## Why
 

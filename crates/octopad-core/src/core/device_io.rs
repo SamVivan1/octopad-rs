@@ -65,7 +65,8 @@ impl AppState {
         let upper = line.trim_start().to_ascii_uppercase();
 
         if let Some(press) = crate::protocol::parse_button_event(&line) {
-            events.extend(self.on_press(link, press));
+            let pad_typed = crate::protocol::is_pad_typed(&line);
+            events.extend(self.on_press(link, press, pad_typed));
         } else if upper.starts_with("HELLO:") {
             match crate::protocol::parse_hello(&line) {
                 Some(hello) => {
@@ -87,6 +88,19 @@ impl AppState {
             self.device.protocol_version = info.proto.or(self.device.protocol_version);
             self.device.app_attached = info.app.or(self.device.app_attached);
             self.device.timing = info.timing.or(self.device.timing);
+            // Opt in to the pad typing keyboard actions itself (it works on a
+            // locked session, where the app's synthetic input is ignored).
+            let offered = info.caps.iter().any(|c| c == crate::protocol::CAP_PADTYPE);
+            let on = info
+                .caps_on
+                .iter()
+                .any(|c| c == crate::protocol::CAP_PADTYPE);
+            if offered && !on {
+                events.extend(
+                    self.send_line(&crate::protocol::caps_command(crate::protocol::CAP_PADTYPE))
+                        .ok(),
+                );
+            }
         } else if let Some(timing) = crate::protocol::parse_timing_reply(&line) {
             self.device.timing = Some(timing);
         } else if upper.starts_with("ACTSAVED") {
@@ -241,7 +255,12 @@ impl AppState {
 
     /// Decide whether a press runs: right link, not a duplicate of the same
     /// press from the other link within the dedupe window.
-    pub(super) fn on_press(&mut self, link: TransportLink, press: ButtonEvent) -> Vec<Event> {
+    pub(super) fn on_press(
+        &mut self,
+        link: TransportLink,
+        press: ButtonEvent,
+        pad_typed: bool,
+    ) -> Vec<Event> {
         let what = format!(
             "{} button {} {} via {}",
             press.mode.label(),
@@ -259,9 +278,16 @@ impl AppState {
             return vec![info_console(format!("[IGNORED] {what}: duplicate"))];
         }
         let events = vec![
-            info_console(format!("[PRESS] {what}")),
+            info_console(format!(
+                "[PRESS] {what}{}",
+                if pad_typed { " (typed by the pad)" } else { "" }
+            )),
             Event::ButtonPressed { link, press },
         ];
+        if pad_typed {
+            // The pad already did it; running it here would type twice.
+            return events;
+        }
         if let Some(job) = self.job_for(&press) {
             self.pending_jobs.push(job);
         }
