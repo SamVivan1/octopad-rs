@@ -18,6 +18,9 @@ pub struct Request<'a> {
     pub body: Option<Vec<u8>>,
     /// Limit for the whole call, connect included.
     pub timeout: Duration,
+    /// Refuse plain HTTP, also after a redirect.
+    pub https_only: bool,
+    pub user_agent: Option<&'a str>,
 }
 
 impl std::fmt::Debug for Request<'_> {
@@ -58,6 +61,15 @@ impl std::fmt::Display for HttpError {
 
 pub trait Http: Send + Sync {
     fn send(&self, request: Request<'_>) -> Result<Response, HttpError>;
+
+    /// Like `send`, but hands the body to `sink` piece by piece instead of
+    /// keeping it in memory. A sink that returns `Err` stops the transfer; its
+    /// text comes back as `HttpError::Other`. Returns the status.
+    fn download(
+        &self,
+        request: Request<'_>,
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<u16, HttpError>;
 }
 
 /// The real thing.
@@ -65,14 +77,13 @@ pub struct UreqHttp;
 
 impl Http for UreqHttp {
     fn send(&self, request: Request<'_>) -> Result<Response, HttpError> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(request.timeout))
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let agent = agent_for(&request);
         let result = match request.method {
             Method::Get => {
                 let mut call = agent.get(request.url);
+                if let Some(agent_name) = request.user_agent {
+                    call = call.header("User-Agent", agent_name);
+                }
                 if let Some(token) = request.bearer {
                     call = call.header("Authorization", format!("Bearer {token}"));
                 }
@@ -102,6 +113,42 @@ impl Http for UreqHttp {
             Err(error) => Err(classify(error)),
         }
     }
+
+    fn download(
+        &self,
+        request: Request<'_>,
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<u16, HttpError> {
+        use std::io::Read;
+        let agent = agent_for(&request);
+        let mut call = agent.get(request.url);
+        if let Some(agent_name) = request.user_agent {
+            call = call.header("User-Agent", agent_name);
+        }
+        let mut response = call.call().map_err(classify)?;
+        let status = response.status().as_u16();
+        let mut reader = response.body_mut().as_reader();
+        let mut block = vec![0u8; 64 * 1024];
+        loop {
+            let read = reader
+                .read(&mut block)
+                .map_err(|error| HttpError::Other(error.to_string()))?;
+            if read == 0 {
+                break;
+            }
+            sink(&block[..read]).map_err(HttpError::Other)?;
+        }
+        Ok(status)
+    }
+}
+
+fn agent_for(request: &Request<'_>) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(request.timeout))
+        .http_status_as_error(false)
+        .https_only(request.https_only)
+        .build()
+        .into()
 }
 
 fn classify(error: ureq::Error) -> HttpError {
@@ -126,6 +173,7 @@ pub mod fake {
         pub had_bearer: bool,
         pub body: Option<String>,
         pub timeout: Duration,
+        pub https_only: bool,
     }
 
     type Reply = Result<Response, HttpError>;
@@ -156,6 +204,10 @@ pub mod fake {
                 }),
             )
         }
+        pub fn route_bytes(&self, suffix: &str, status: u16, body: Vec<u8>) -> &Self {
+            self.route_reply(suffix, Ok(Response { status, body }))
+        }
+
         pub fn route_fail(&self, suffix: &str, error: HttpError) -> &Self {
             self.route_reply(suffix, Err(error))
         }
@@ -177,6 +229,19 @@ pub mod fake {
     }
 
     impl Http for FakeHttp {
+        fn download(
+            &self,
+            request: Request<'_>,
+            sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+        ) -> Result<u16, HttpError> {
+            let reply = self.send(request)?;
+            // Small pieces, so progress and cancellation have something to bite on.
+            for piece in reply.body.chunks(7) {
+                sink(piece).map_err(HttpError::Other)?;
+            }
+            Ok(reply.status)
+        }
+
         fn send(&self, request: Request<'_>) -> Result<Response, HttpError> {
             self.seen.lock().unwrap().push(Seen {
                 method: request.method,
@@ -187,6 +252,7 @@ pub mod fake {
                     .as_ref()
                     .map(|b| String::from_utf8_lossy(b).into_owned()),
                 timeout: request.timeout,
+                https_only: request.https_only,
             });
             let routed = {
                 let mut routes = self.routes.lock().unwrap();

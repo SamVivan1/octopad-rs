@@ -33,6 +33,8 @@ pub fn check_connection(http: &dyn Http, creds: Option<&Credentials>) -> Check {
         url: &url,
         bearer: Some(&creds.token),
         body: None,
+        https_only: false,
+        user_agent: None,
         timeout: TIMEOUT_TEST,
     });
     let (ok, message) = match reply {
@@ -78,6 +80,8 @@ pub fn call_service(
         url: &url,
         bearer: Some(&creds.token),
         body: Some(body),
+        https_only: false,
+        user_agent: None,
         timeout: TIMEOUT_SERVICE,
     });
     match reply {
@@ -115,6 +119,8 @@ pub fn send_webhook(http: &dyn Http, url: &str, payload: &serde_json::Value) -> 
         url,
         bearer: None,
         body: Some(body),
+        https_only: false,
+        user_agent: None,
         timeout: TIMEOUT_WEBHOOK,
     });
     match reply {

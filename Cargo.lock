@@ -5396,9 +5396,11 @@ dependencies = [
 name = "octopad-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "btleplug",
  "crossbeam-channel",
  "futures",
+ "ring",
  "serde",
  "serde_json",
  "serialport",

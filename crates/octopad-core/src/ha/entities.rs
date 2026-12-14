@@ -206,6 +206,8 @@ pub fn fetch(http: &dyn Http, creds: &Credentials, forced: bool) -> Result<Vec<H
             url: &url,
             bearer: Some(&creds.token),
             body: None,
+            https_only: false,
+            user_agent: None,
             timeout: if forced {
                 TIMEOUT_FORCED
             } else {

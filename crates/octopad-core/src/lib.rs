@@ -38,6 +38,7 @@ pub mod semver;
 pub mod snapshot;
 pub mod storage;
 pub mod transport;
+pub mod update;
 
 pub use command::{Command, TimingField};
 pub use config::{Action, Button, Config, InputLinkPolicy, Mode, ModeId, Trigger, TriggerSlot};
