@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 
+use crate::actions::SystemActions;
 use crate::actions::runner::{ActionRunner, Job};
 use crate::command::Command;
 use crate::config::{ModeId, Trigger};
@@ -129,10 +130,11 @@ impl Core {
         let subscribers: Subscribers = Arc::new(Mutex::new(Vec::new()));
         let (command_tx, command_rx) = unbounded();
         if options.hardware {
-            state.jobs = start_action_runner(&state, &command_tx, &subscribers);
-            state.outputs_source = system_outputs();
+            let platform = crate::platform::create();
+            state.jobs = start_action_runner(platform.system, &state, &command_tx, &subscribers);
+            state.outputs_source = platform.outputs;
             state.audio_outputs = (state.outputs_source)();
-            state.apps_source = Box::new(|| crate::apps::scan(&crate::apps::start_menu_dirs()));
+            state.apps_source = platform.apps;
             state.apps = (state.apps_source)();
         }
 
@@ -237,33 +239,15 @@ impl Drop for Core {
     }
 }
 
-fn system_outputs() -> Box<dyn Fn() -> Vec<crate::actions::AudioOutput> + Send> {
-    #[cfg(windows)]
-    {
-        Box::new(|| {
-            use crate::actions::SystemActions;
-            crate::platform::win::WindowsSystem::new().outputs()
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        Box::new(Vec::new)
-    }
-}
-
 /// The thread that runs a press's actions; its answers go to the subscribers.
 fn start_action_runner(
+    system: Box<dyn SystemActions>,
     state: &AppState,
     commands: &Sender<Command>,
     subscribers: &Subscribers,
 ) -> Option<Sender<Job>> {
+    use crate::actions::HomeAssistantNotReady;
     use crate::actions::pad::ChannelPad;
-    use crate::actions::{HomeAssistantNotReady, SystemActions};
-
-    #[cfg(windows)]
-    let system: Box<dyn SystemActions> = Box::new(crate::platform::win::WindowsSystem::new());
-    #[cfg(not(windows))]
-    let system: Box<dyn SystemActions> = Box::new(crate::actions::UnsupportedPlatform);
 
     let report_to = subscribers.clone();
     let runner = ActionRunner::spawn(

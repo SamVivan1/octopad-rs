@@ -5,6 +5,40 @@ pub mod keys;
 #[cfg(windows)]
 pub mod win;
 
+use crate::actions::{AudioOutput, SystemActions};
+use crate::snapshot::AppEntry;
+
+/// Everything the engine needs from the operating system, built in one place so
+/// the core never names a platform.
+pub struct PlatformBundle {
+    /// Runs the system actions (keys, audio, lock, launch, ...).
+    pub system: Box<dyn SystemActions>,
+    /// Lists the audio output devices; called on the worker thread.
+    pub outputs: Box<dyn Fn() -> Vec<AudioOutput> + Send>,
+    /// Lists the installed applications; called on the worker thread.
+    pub apps: Box<dyn Fn() -> Vec<AppEntry> + Send>,
+}
+
+/// The implementation for the platform this binary was built for.
+pub fn create() -> PlatformBundle {
+    #[cfg(windows)]
+    {
+        PlatformBundle {
+            system: Box::new(win::WindowsSystem::new()),
+            outputs: Box::new(|| win::WindowsSystem::new().outputs()),
+            apps: Box::new(|| crate::apps::scan(&crate::apps::start_menu_dirs())),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        PlatformBundle {
+            system: Box::new(crate::actions::UnsupportedPlatform),
+            outputs: Box::new(Vec::new),
+            apps: Box::new(Vec::new),
+        }
+    }
+}
+
 /// New speaker volume after `delta`, clamped to 0..=1.
 pub fn volume_target(current: f32, delta: f32) -> f32 {
     (current + delta).clamp(0.0, 1.0)
