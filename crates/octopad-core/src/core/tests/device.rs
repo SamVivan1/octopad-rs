@@ -1,0 +1,127 @@
+//! Core tests: device.
+
+use super::common::*;
+use crate::command::TimingField;
+use crate::core::*;
+use crate::snapshot::DeviceState;
+
+#[test]
+fn hello_and_info_fill_the_device_state() {
+    let mut state = state();
+    state.on_line(TransportLink::Wired, "HELLO:OCTOPAD:Desk:v2.9.0".into());
+    assert_eq!(state.device.name.as_deref(), Some("Desk"));
+    state.on_line(
+        TransportLink::Wired,
+        "INFO:name=Desk,mode=DESKTOP,link=BLE,host=2,hosts=2,proto=2,app=0,version=2.9.0".into(),
+    );
+    assert_eq!(state.device.firmware_version.as_deref(), Some("2.9.0"));
+    assert_eq!(state.device.active_host, Some(2));
+    assert_eq!(state.device.protocol_version, Some(2));
+    assert_eq!(state.device.app_attached, Some(false));
+
+    let events = state.on_line(TransportLink::Wired, "HOST:OK:1".into());
+    assert_eq!(state.device.active_host, Some(1));
+    assert!(
+        events.iter().any(
+            |e| matches!(e, Event::Toast { message, .. } if message == "The pad is now on Host 1")
+        ),
+        "the pad's reply is shown: {events:?}"
+    );
+    state.on_line(TransportLink::Wired, "NAME:OK:Studio".into());
+    assert_eq!(state.device.name.as_deref(), Some("Studio"));
+}
+
+#[test]
+fn a_foreign_hello_is_rejected_and_changes_nothing() {
+    let mut state = state();
+    state.on_line(TransportLink::Wired, "HELLO:OCTOPAD:Desk:v2.9.0".into());
+    let events = state.on_line(TransportLink::Wired, "HELLO:OTHERBOARD:Evil:v9".into());
+    assert_eq!(state.device.name.as_deref(), Some("Desk"));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Console { line, .. } if line.starts_with("[REJECTED]")))
+    );
+}
+
+#[test]
+fn identity_is_forgotten_when_every_link_is_gone() {
+    let mut state = state();
+    state.on_line(TransportLink::Wired, "HELLO:OCTOPAD:Desk:v2.9.0".into());
+    state.forget_device_if_unplugged();
+    assert_eq!(state.device, DeviceState::default());
+}
+
+#[test]
+fn connecting_over_usb_pushes_timing_then_info() {
+    let wire: Wire = Arc::default();
+    let mut state = state();
+    state.serial_io = Some(SerialManager::new(
+        Box::new(RecordingSource(wire.clone())),
+        std::env::temp_dir().join("octopad-wire-first"),
+    ));
+    state.poll_serial(Instant::now());
+    assert_eq!(*wire.lock().unwrap(), ["TIMING:25,250,450", "INFO"]);
+}
+
+#[test]
+fn switch_host_rename_and_raw_commands_reach_the_pad() {
+    let (mut state, wire) = connected_state();
+    let events = state.apply(Command::SwitchHost { slot: 1 });
+    assert!(events.iter().any(|e| matches!(e,
+        Event::Console { direction: Direction::Out, line } if line == "[TX-USB] HOST:2")));
+    state.apply(Command::RenameDevice {
+        name: "  Studio ".into(),
+    });
+    state.apply(Command::SendCommand { line: "WHO".into() });
+    assert_eq!(*wire.lock().unwrap(), ["HOST:2", "NAME:Studio", "WHO"]);
+
+    assert!(
+        failed(&state.apply(Command::RenameDevice {
+            name: "x".repeat(25)
+        }))
+        .is_some()
+    );
+    assert!(
+        failed(&state.apply(Command::SendCommand {
+            line: "a\nb".into()
+        }))
+        .is_some()
+    );
+    assert_eq!(wire.lock().unwrap().len(), 3, "bad input is never written");
+}
+
+#[test]
+fn timing_is_written_to_the_pad_and_range_checked() {
+    let (mut state, wire) = connected_state();
+    state.apply(Command::SetTiming {
+        field: TimingField::DebounceMs,
+        value: 30,
+    });
+    assert_eq!(*wire.lock().unwrap(), ["TIMING:30,250,450"]);
+    assert_eq!(state.config.debounce_ms, 30);
+
+    let events = state.apply(Command::SetTiming {
+        field: TimingField::HoldTimeoutMs,
+        value: 5000,
+    });
+    assert!(failed(&events).is_some_and(|m| m.contains("100-3000")));
+    assert_eq!(state.config.hold_timeout_ms, 450);
+    assert_eq!(wire.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn commands_without_a_pad_fail_honestly() {
+    let mut state = state();
+    let events = state.apply(Command::SwitchHost { slot: 0 });
+    assert_eq!(failed(&events), Some("No pad connected"));
+}
+
+#[test]
+fn replies_update_the_snapshot_and_refusals_surface() {
+    let mut state = state();
+    state.on_line(TransportLink::Wired, "TIMING:OK:30,250,450".into());
+    assert_eq!(state.device.timing, Some([30, 250, 450]));
+    let events = state.on_line(TransportLink::Wired, "HOST:ERR".into());
+    assert!(failed(&events).is_some_and(|m| m.contains("HOST:ERR")));
+}
