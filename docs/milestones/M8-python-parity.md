@@ -21,7 +21,7 @@ checked: "builds and starts" is not parity.
 | M8-09 | todo | — | — | BLE bonding and OTA from the Rust app | the pad bonds, encrypts and accepts `BEGIN` from the Rust app; the Python app still connects afterwards |
 | M8-10 | todo | — | — | Menu bar equivalents | Python has a Menu (Save, Save as preset, Import/Export, built-in presets, About); the Rust window has the same actions on pages and Ctrl+S, but no menu bar |
 | M8-11 | todo | — | — | Rust release asset | the release pipeline publishes `rust-windows` / `rust-linux` entries signed with the app key; until then app update stays "nothing to install" |
-| M8-12 | todo | — | — | Linux autostart | `--hidden` plus an autostart entry written by the installer, as the Python `install.sh` does |
+| M8-12 | done | claude | 2026-12-14 | Linux autostart | `--hidden` plus an autostart entry written by the installer, as the Python `install.sh` does |
 
 ## Not parity, on purpose
 
