@@ -48,6 +48,10 @@ impl CorePaths {
         self.data_dir.join("ha_config.json")
     }
 
+    pub fn ha_entities_file(&self) -> PathBuf {
+        self.data_dir.join("ha_entities_cache.json")
+    }
+
     pub fn update_state_file(&self) -> PathBuf {
         self.data_dir.join("update.json")
     }
@@ -190,6 +194,16 @@ pub fn preset_slug(name: &str) -> String {
 }
 
 fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), CoreError> {
+    write_json_with(path, value, false)
+}
+
+/// Like [`write_json`], and readable by the owner only where the platform has
+/// POSIX permissions (for files that hold a token).
+pub(crate) fn write_json_private(path: &Path, value: &serde_json::Value) -> Result<(), CoreError> {
+    write_json_with(path, value, true)
+}
+
+fn write_json_with(path: &Path, value: &serde_json::Value, private: bool) -> Result<(), CoreError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| CoreError::io(parent.to_path_buf(), error))?;
     }
@@ -197,6 +211,13 @@ fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), CoreError> {
         serde_json::to_string_pretty(value).map_err(|error| CoreError::Json(error.to_string()))?;
     let temporary = path.with_extension("json.tmp");
     fs::write(&temporary, text).map_err(|error| CoreError::io(temporary.clone(), error))?;
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = private;
     match fs::rename(&temporary, path) {
         Ok(()) => Ok(()),
         Err(_) => {
