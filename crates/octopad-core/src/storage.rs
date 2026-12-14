@@ -13,20 +13,15 @@ use crate::error::CoreError;
 
 #[derive(Clone, Debug)]
 pub struct CorePaths {
-    /// `%APPDATA%\OctoPad` (or the platform equivalent).
+    /// `%APPDATA%\OctoPad` on Windows, `~/.config/octopad` elsewhere.
     pub data_dir: PathBuf,
 }
 
 impl CorePaths {
     /// The shared application data folder.
     pub fn shared() -> Self {
-        let base = std::env::var_os("APPDATA")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-            .unwrap_or_else(|| PathBuf::from("."));
         Self {
-            data_dir: base.join("OctoPad"),
+            data_dir: crate::platform::data_dir(),
         }
     }
 
