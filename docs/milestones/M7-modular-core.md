@@ -41,7 +41,7 @@ feature.
 
 | ID | Status | Owner | Updated | Task | Done when |
 |----|--------|-------|---------|------|-----------|
-| M7-01 | todo | — | — | Turn `core.rs` into a `core/` folder | `core/mod.rs` holds `Core`, `CoreOptions`, `Update` and the public helpers; `AppState` and its tests move to sibling files without logic edits; all existing tests pass unchanged |
+| M7-01 | done | claude | 2026-12-14 | Turn `core.rs` into a `core/` folder | `core/mod.rs` holds `Core`, `CoreOptions`, `Update` and the public helpers; `AppState` and its tests move to sibling files without logic edits; all existing tests pass unchanged |
 | M7-02 | todo | — | — | Split `AppState::apply()` by command group | `core/handlers/{config,device,presets,console,update}.rs`, each a `fn(&mut AppState, Command) -> Vec<Event>`; `apply()` only routes; no handler over about 150 lines |
 | M7-03 | todo | — | — | Move device I/O out of `AppState` | `on_line`, `poll_serial`, `poll_ble`, sync start/tick and `send_line` live in `core/device_io.rs`; `AppState` keeps state, not protocol handling |
 | M7-04 | todo | — | — | Split the tests next to what they cover | `core/tests/` has one file per handler group plus shared helpers; the test count equals the count before this task |
@@ -72,3 +72,4 @@ feature.
 | Date | Task | Commit | What changed |
 |------|------|--------|--------------|
 | 2026-12-14 | — | — | Milestone written, no code started |
+| 2026-12-14 | M7-01 | — | `core.rs` became `core/{mod,state,tests}.rs`: public API and engine in `mod.rs`, `AppState` in `state.rs`, tests in `tests.rs`; no logic edits, test count unchanged (51) |
