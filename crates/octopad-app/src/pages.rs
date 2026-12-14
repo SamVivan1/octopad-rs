@@ -4,7 +4,7 @@
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
-use octopad_core::{Action, Command, Direction, InputLinkPolicy, TimingField, Trigger};
+use octopad_core::{Action, Command, Direction, InputLinkPolicy, Level, TimingField, Trigger};
 
 use crate::app::{OctoPadApp, WhenExt, pill, title_case};
 use crate::theme::Palette;
@@ -801,6 +801,47 @@ impl OctoPadApp {
             )
             .child(
                 card(&p)
+                    .child(div().text_sm().child("Save as preset"))
+                    .child(muted_text(
+                        &p,
+                        "Keep the current buttons as a named preset on this machine.",
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().flex_1().child(Input::new(&self.preset_input)))
+                            .child(self.small_button("preset-new", "Create new", cx, |app, cx| {
+                                let name = app.preset_input.read(cx).value().trim().to_string();
+                                if name.is_empty() {
+                                    app.message =
+                                        Some((Level::Error, "Give the preset a name.".into()));
+                                } else {
+                                    app.send(Command::SavePreset {
+                                        name,
+                                        overwrite: false,
+                                    });
+                                }
+                                cx.notify();
+                            }))
+                            .when(snapshot.active_preset.is_some(), |this| {
+                                this.child(self.small_button(
+                                    "preset-overwrite",
+                                    "Overwrite active",
+                                    cx,
+                                    |app, cx| {
+                                        app.send(Command::SavePreset {
+                                            name: String::new(),
+                                            overwrite: true,
+                                        });
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
+                    ),
+            )
+            .child(
+                card(&p)
                     .child(div().text_sm().child("Profile"))
                     .child(muted_text(
                         &p,
@@ -1218,7 +1259,61 @@ impl OctoPadApp {
                                 Some(false) => pill(&p, p.warn, "Not synced"),
                                 None => pill(&p, p.muted, "Unknown"),
                             }),
-                    ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().flex_1().child(Input::new(&self.rename_input)))
+                            .child(self.small_button("rename-device", "Rename", cx, |app, cx| {
+                                let name = app.rename_input.read(cx).value().trim().to_string();
+                                if !(1..=24).contains(&name.chars().count()) {
+                                    app.message =
+                                        Some((Level::Error, "Name must be 1-24 characters.".into()));
+                                } else if app.snapshot.serial.connected || app.snapshot.ble.connected {
+                                    app.message =
+                                        Some((Level::Success, format!("Renaming the device to \"{name}\".")));
+                                    app.send(Command::RenameDevice { name });
+                                } else {
+                                    app.message = Some((
+                                        Level::Error,
+                                        "Connect the macropad (USB or Bluetooth) to rename it.".into(),
+                                    ));
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(self.small_button(
+                        "switch-host",
+                        "Switch the pad to the next host",
+                        cx,
+                        |app, cx| {
+                            if app.snapshot.serial.connected || app.snapshot.ble.connected {
+                                app.message = Some((
+                                    Level::Success,
+                                    "Switching the pad to the next host.".into(),
+                                ));
+                                app.send(Command::SendCommand {
+                                    line: "HOST:NEXT".into(),
+                                });
+                            } else {
+                                app.message =
+                                    Some((Level::Error, "Connect the pad to switch hosts.".into()));
+                            }
+                            cx.notify();
+                        },
+                    )),
+            )
+            .child(
+                card(&p)
+                    .child(div().text_sm().child("About OctoPad"))
+                    .child(muted_text(
+                        &p,
+                        &format!(
+                            "OctoPad v{} (Rust). Native app for an 8-key macropad with Home Assistant and local actions. MIT License - SamVivan and the OctoPad contributors.",
+                            self.snapshot.app_version
+                        ),
+                    )),
             )
     }
 

@@ -30,10 +30,11 @@ the Python behaviour (64 core tests), and the window renders it.
 | M0 | core (config, protocol, links, presets, storage) + window shell | done |
 | M1 | USB serial and BLE transports, live pad state, firmware sync | done |
 | M2 | action execution: keyboard, media, audio, launch app, scripts | done |
-| M3 | action editor, app discovery, profile import/export, tray | next |
+| M3 | action editor, app discovery, profile import/export, tray | done |
 | M4 | Home Assistant (entities, services, webhooks) | done |
 | M5 | updates: signed feed, app update, OTA over USB and BLE | done (OTA unverified on hardware) |
-| M6 | Linux: transports, actions, tray, packaging | planned |
+| M6 | Linux: transports, actions, tray, packaging | open (no hardware check) |
+| M8 | Python parity and firmware compatibility | open (hardware rows todo) |
 | M7 | modular core: `core/` split, one platform seam, shell seam (before M6) | done |
 
 Task-level progress lives in [`docs/milestones/`](docs/milestones/); the

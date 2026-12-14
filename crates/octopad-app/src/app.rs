@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, TitleBar, h_flex, v_flex};
@@ -50,6 +50,16 @@ pub struct OctoPadApp {
     pub(crate) sidebar_collapsed: bool,
     pub(crate) console: Vec<(Direction, String)>,
     pub(crate) message: Option<(Level, String)>,
+    /// The message the expiry timer is counting for, and since when.
+    message_shown: Option<(Level, String)>,
+    message_at: Option<Instant>,
+    /// Settings: new device name (widget state; sent as `RenameDevice`).
+    pub(crate) rename_input: Entity<InputState>,
+    /// Profiles: name for "Save as preset" (widget state).
+    pub(crate) preset_input: Entity<InputState>,
+    /// Started with `--hidden`: go to the tray once the window exists.
+    start_hidden: bool,
+    window_title: String,
     /// The inspector's label field. Widget state only: the text it holds is
     /// sent as `SetLabel` and re-read from the snapshot.
     pub(crate) label_input: Entity<InputState>,
@@ -152,6 +162,9 @@ impl OctoPadApp {
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter applications"));
         let command_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Send a command, e.g. WHO"));
+        let rename_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("New name (1-24 characters)"));
+        let preset_input = cx.new(|cx| InputState::new(window, cx).placeholder("Preset name"));
         let ha_url_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("http://homeassistant.local:8123"));
         if let Some(url) = snapshot.ha.url.clone() {
@@ -201,6 +214,12 @@ impl OctoPadApp {
             sidebar_collapsed: false,
             console: Vec::new(),
             message: None,
+            message_shown: None,
+            message_at: None,
+            rename_input,
+            preset_input,
+            start_hidden: std::env::args().any(|arg| arg == "--hidden"),
+            window_title: String::new(),
             label_input,
             trigger_tab: Trigger::Single,
             kind_menu: None,
@@ -391,6 +410,34 @@ impl OctoPadApp {
 
     /// Run what was clicked in the tray menu.
     fn poll_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // `--hidden`: start in the tray, unless there is no tray to find it in.
+        if std::mem::take(&mut self.start_hidden) && self.tray.is_some() {
+            crate::shell::set_visible(window, false);
+        }
+        // The title follows the pad mode, as in the Python window.
+        let title = if self.snapshot.mode_index == 1 {
+            "OctoPad - Home Assistant Mode"
+        } else {
+            "OctoPad - Desktop Mode"
+        };
+        if self.window_title != title {
+            self.window_title = title.to_string();
+            window.set_window_title(title);
+        }
+        // A message stays 4 s, an error 6 s (the Python status bar).
+        if self.message != self.message_shown {
+            self.message_shown = self.message.clone();
+            self.message_at = self.message.as_ref().map(|_| Instant::now());
+        }
+        if let (Some(at), Some((level, _))) = (self.message_at, self.message.as_ref()) {
+            let limit = if *level == Level::Error { 6 } else { 4 };
+            if at.elapsed() >= Duration::from_secs(limit) {
+                self.message = None;
+                self.message_shown = None;
+                self.message_at = None;
+                cx.notify();
+            }
+        }
         let mut actions = Vec::new();
         while self.wake.try_recv().is_ok() {
             actions.push(TrayAction::Show);
@@ -776,6 +823,12 @@ impl Render for OctoPadApp {
             .size_full()
             .bg(p.bg())
             .text_color(p.text())
+            .on_key_down(cx.listener(|app, event: &KeyDownEvent, _, _| {
+                let keys = &event.keystroke;
+                if keys.key == "s" && keys.modifiers.control && app.snapshot.dirty {
+                    app.send(Command::Save);
+                }
+            }))
             .child(self.title_bar(cx))
             .child(h_flex().flex_1().min_h_0().child(self.sidebar(cx)).child(
                 v_flex().flex_1().min_w_0().h_full().child(match page {

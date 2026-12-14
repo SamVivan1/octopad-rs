@@ -21,9 +21,9 @@ Status: **done** = ported and covered by a test or visible in the window ·
 | Built-in presets (3) | done | `config::BUILT_IN_PRESETS` |
 | Save / apply / delete user presets (slugged) | done | `storage`, `Command::*Preset`; confirmations and modified marker (M3-12) |
 | Import / export a profile | done | native open and save dialogs (M3-06, M3-07); exported JSON is the same shape the Python app reads |
-| Edit a label | partial | `Command::SetLabel` works; the window has no text field yet |
+| Edit a label | done | label field in the inspector sends `SetLabel` |
 | Add / remove / reorder actions | done | `AddAction`, `RemoveAction`, `MoveAction` + tests |
-| Edit an action's kind and payload | planned | needs the action editor UI (tabs per trigger) |
+| Edit an action's kind and payload | done | action editor with kind menu and forms per trigger; not compared field by field with the Python editor |
 | Timing fields | done | `Command::SetTiming`, Settings page |
 | Host slot is machine-local | done | `Command::SetHostSlot` + tests |
 | Choose input link policy | done | `Command::SetInputLink` + tests |
@@ -55,7 +55,7 @@ Status: **done** = ported and covered by a test or visible in the window ·
 | Remembered pad serial | done | `remember_pad` writes `pad_usb_serial` on identification (M1-03); BLE-only `+2` mapping not ported yet |
 | Link arbitration and duplicate suppression | done | `LinkManager` + ported tests; wired to real presses and verified on a pad (M1-06) |
 | Release / reconnect USB | done | `ReleaseUsb`/`ReconnectUsb`/`Quit` close or reopen the port; verified on a real pad (M1-03) |
-| Presses from the pad update mode/LED state | planned | M2 |
+| Presses from the pad update mode/LED state | done (no pad check) | M2 |
 | Switch host over the link | done | `SwitchHost` writes `HOST:n`, `HOST:OK` updates the snapshot (M1-07) |
 | Rename the device over the link | done | `RenameDevice` writes `NAME:`, `NAME:OK` updates the snapshot (M1-07) |
 | Sync the action table to the pad | done | paced `ACTCLR` + 48 `ACT2` + `ACTSAVE`, waits for `ACTSAVED`, aborts on `ACT:ERR` (M1-08) |
@@ -64,15 +64,15 @@ Status: **done** = ported and covered by a test or visible in the window ·
 
 | Behaviour | Status | Notes |
 |-----------|--------|-------|
-| Keyboard shortcut / text injection | planned | M2 |
-| Media keys | planned | M2 |
-| Speaker volume and mute, mic mute | planned | M2 |
-| System actions (lock, terminal, screenshot) | planned | M2 |
-| Launch an application | planned | M2 |
-| Audio output selection | planned | M2 |
-| Bash / PowerShell script | planned | M2 |
-| Delay and chained actions | planned | M2 |
-| Mode toggle, host switch | planned | M2 |
+| Keyboard shortcut / text injection | done (no pad check) | M2 |
+| Media keys | done (no pad check) | M2 |
+| Speaker volume and mute, mic mute | done (no pad check) | M2 |
+| System actions (lock, terminal, screenshot) | done (no pad check) | M2 |
+| Launch an application | done (no pad check) | M2 |
+| Audio output selection | done (no pad check) | M2 |
+| Bash / PowerShell script | done (no pad check) | M2 |
+| Delay and chained actions | done (no pad check) | M2 |
+| Mode toggle, host switch | done (no pad check) | M2 |
 | Home Assistant entity / service / webhook | done | entity picker, service chips and webhook URL field in the action editor (M4-07); run by `LiveHomeAssistant` (M4-08) |
 | Action table on the pad (standalone keys) | partial | encoding and payload ported; transport in M1 |
 
@@ -89,8 +89,8 @@ Status: **done** = ported and covered by a test or visible in the window ·
 
 | Behaviour | Status | Notes |
 |-----------|--------|-------|
-| Scan installed applications | planned | M3 |
-| Pick an app for a launch action | planned | M3 |
+| Scan installed applications | done (no pad check) | M3 |
+| Pick an app for a launch action | done (no pad check) | M3 |
 
 ## Updates
 
@@ -110,3 +110,11 @@ Status: **done** = ported and covered by a test or visible in the window ·
 | Linux | partial | builds, tests and starts under WSL2; actions, audio, apps, tray, single instance and packaging written (M6); BLE, USB and every action unchecked on a real desktop with a pad |
 | Shared `%APPDATA%\OctoPad` data | done | `CorePaths::shared` |
 | Never touch the other app's files while it runs | by design | README documents it |
+
+## Rows added by M8
+
+| Behaviour | Status | Where |
+|-----------|--------|-------|
+| App update never installs the Python installer | done | `rust-*` asset key (M8-01) |
+| Save as preset, rename the pad, switch host, About, Ctrl+S, `--hidden`, expiring messages | done | M8-02 to M8-06; not inspected visually |
+| Same pad and firmware work with both apps | todo | M8-07, M8-09 need a pad |

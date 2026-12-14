@@ -70,9 +70,16 @@ impl AppInstaller for SilentInstaller {
     }
 }
 
-/// `"windows"`, `"linux"` or `"macos"`: the key of the app asset in the manifest.
+/// The key of this app's asset in the manifest: `"rust-windows"` or
+/// `"rust-linux"`. The Python app owns `"windows"` and `"linux"` (its own
+/// installers), so the Rust app must never pick those up: a feed without a
+/// `rust-*` entry simply offers it no app update.
 pub fn platform_name() -> &'static str {
-    std::env::consts::OS
+    match std::env::consts::OS {
+        "windows" => "rust-windows",
+        "linux" => "rust-linux",
+        _ => "rust-unsupported",
+    }
 }
 
 #[derive(Default)]
@@ -657,6 +664,11 @@ impl UpdateRuntime {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_rust_app_never_takes_the_python_installer() {
+        assert!(platform_name().starts_with("rust-"));
+    }
+
     use super::*;
     use crate::ha::http::HttpError;
     use crate::ha::http::fake::FakeHttp;

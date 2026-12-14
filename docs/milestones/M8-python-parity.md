@@ -1,0 +1,38 @@
+# M8 — Python parity and firmware compatibility
+
+**Goal:** the Rust app does everything the Python app does, and the same pad
+and firmware work with either. M6 stays open until the hardware rows below are
+checked: "builds and starts" is not parity.
+
+**Depends on:** M1–M7.
+
+## Tasks
+
+| ID | Status | Owner | Updated | Task | Done when |
+|----|--------|-------|---------|------|-----------|
+| M8-01 | done | claude | 2026-12-14 | Update feed must not install the Python installer | the app asset key is `rust-windows` / `rust-linux`; a feed that only has `windows` offers the Rust app nothing; test |
+| M8-02 | done | claude | 2026-12-14 | Messages disappear like the Python status bar | a message clears after 4 s (errors 6 s) |
+| M8-03 | done | claude | 2026-12-14 | Save as preset | name box with "Create new" and "Overwrite active" on the Profiles page |
+| M8-04 | done | claude | 2026-12-14 | Rename the pad, switch its host | Rename (1-24 characters, needs a link) and `HOST:NEXT`, with the Python messages |
+| M8-05 | done | claude | 2026-12-14 | About, Ctrl+S, window title by mode, `--hidden` | version and licence card; Ctrl+S saves when dirty; title says Desktop or Home Assistant mode; `--hidden` starts in the tray |
+| M8-06 | done | claude | 2026-12-14 | Host slot toast | "This machine now owns Host N." |
+| M8-07 | todo | — | — | Firmware wire compatibility, checked on a pad | the Rust app and the Python app are each run against the same pad and firmware: `WHO`, `INFO`, `TIMING`, `HOST`, `NAME`, `ACT*` answers identical; log both transcripts |
+| M8-08 | todo | — | — | One app at a time on the serial port | both apps running: the second one explains that the port is busy instead of silently never connecting (the Python app also stays silent today, so this is an improvement, not parity) |
+| M8-09 | todo | — | — | BLE bonding and OTA from the Rust app | the pad bonds, encrypts and accepts `BEGIN` from the Rust app; the Python app still connects afterwards |
+| M8-10 | todo | — | — | Menu bar equivalents | Python has a Menu (Save, Save as preset, Import/Export, built-in presets, About); the Rust window has the same actions on pages and Ctrl+S, but no menu bar |
+| M8-11 | todo | — | — | Rust release asset | the release pipeline publishes `rust-windows` / `rust-linux` entries signed with the app key; until then app update stays "nothing to install" |
+| M8-12 | todo | — | — | Linux autostart | `--hidden` plus an autostart entry written by the installer, as the Python `install.sh` does |
+
+## Not parity, on purpose
+
+- The Python window uses Qt widgets; the Rust window is GPUI. Layout is not
+  pixel-identical. Behaviour and wording are.
+- The Python app has no BLE OTA entry from a feed key named `rust-*`; this is
+  new and listed in M8-11.
+
+## Log
+
+| Date | Task | Who | Note |
+|------|------|-----|------|
+| 2026-12-14 | M8-01 | claude | The feed and signature URLs are the Python app's. Without a separate key the Rust app would have downloaded and run the Python installer. |
+| 2026-12-14 | M8-02 to M8-06 | claude | Built and clippy-clean; the window starts with `--hidden` on Windows. Not inspected visually. |

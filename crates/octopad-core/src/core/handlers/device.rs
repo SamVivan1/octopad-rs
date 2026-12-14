@@ -30,6 +30,11 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
             stored.host_slot = slot;
             if let Err(error) = storage::save_config(&state.paths, &stored) {
                 events.push(Event::failed(error.to_string()));
+            } else {
+                events.push(Event::toast(
+                    Level::Success,
+                    format!("This machine now owns Host {}.", slot + 1),
+                ));
             }
             state.config.host_slot = slot;
             state.saved_config.host_slot = slot;
