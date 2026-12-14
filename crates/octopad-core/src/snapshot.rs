@@ -106,6 +106,32 @@ pub struct UpdateState {
     pub notes_url: Option<String>,
 }
 
+impl UpdateState {
+    /// The sentence that tells the user an update waits, or `None` when none does.
+    pub fn headline(&self) -> Option<String> {
+        if self.phase != "available" {
+            return None;
+        }
+        let what = match (&self.app_version, &self.firmware_version) {
+            (Some(app), Some(fw)) => format!("app {app} and pad firmware {fw}"),
+            (Some(app), None) => format!("app {app}"),
+            (None, Some(fw)) => format!("pad firmware {fw}"),
+            (None, None) => "an update".into(),
+        };
+        Some(format!(
+            "Update available: {what}. Open Updates to install."
+        ))
+    }
+
+    /// How many things can be updated (the app, the pad firmware).
+    pub fn pending_count(&self) -> usize {
+        if self.phase != "available" {
+            return 0;
+        }
+        usize::from(self.app_version.is_some()) + usize::from(self.firmware_version.is_some())
+    }
+}
+
 impl Default for UpdateState {
     fn default() -> Self {
         Self {
@@ -192,5 +218,37 @@ impl Default for Snapshot {
             updates: UpdateState::default(),
             theme: ThemePref::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod update_headline_tests {
+    use super::*;
+
+    #[test]
+    fn the_headline_names_what_can_be_updated() {
+        let mut state = UpdateState::default();
+        assert_eq!(state.headline(), None);
+        assert_eq!(state.pending_count(), 0);
+        state.phase = "available".into();
+        state.firmware_version = Some("2.10.0".into());
+        assert_eq!(
+            state.headline().as_deref(),
+            Some("Update available: pad firmware 2.10.0. Open Updates to install.")
+        );
+        state.app_version = Some("0.2.0".into());
+        assert!(
+            state
+                .headline()
+                .unwrap()
+                .contains("app 0.2.0 and pad firmware 2.10.0")
+        );
+        assert_eq!(state.pending_count(), 2);
+        state.phase = "downloading".into();
+        assert_eq!(
+            state.headline(),
+            None,
+            "only while it waits to be installed"
+        );
     }
 }

@@ -453,6 +453,12 @@ impl OctoPadApp {
                 TrayAction::Show => {
                     crate::shell::set_visible(window, true);
                     window.activate_window();
+                    // Every time the window opens, say that an update waits.
+                    if self.message.is_none()
+                        && let Some(text) = self.snapshot.updates.headline()
+                    {
+                        self.message = Some((Level::Info, text));
+                    }
                 }
                 TrayAction::Quit => {
                     crate::shell::set_visible(window, true);
@@ -814,14 +820,35 @@ impl OctoPadApp {
             (Page::Settings, "Settings", IconName::Settings),
             (Page::Updates, "Updates", IconName::ArrowDown),
         ];
+        let pending = self.snapshot.updates.pending_count();
         let menu = SidebarMenu::new().children(entries.map(|(page, label, icon)| {
-            SidebarMenuItem::new(label)
+            let item = SidebarMenuItem::new(label)
                 .icon(icon)
-                .active(self.page == page)
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.page = page;
-                    cx.notify();
-                }))
+                .active(self.page == page);
+            // A badge on Updates while something can be installed, in the
+            // accent colour so it stands out from the other entries.
+            let item = if page == Page::Updates && pending > 0 {
+                let accent = p.accent;
+                item.suffix(move |_, _| {
+                    div()
+                        .size(px(18.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgb(accent))
+                        .text_color(rgb(0xffffff))
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .child(pending.to_string())
+                })
+            } else {
+                item
+            };
+            item.on_click(cx.listener(move |app, _, _, cx| {
+                app.page = page;
+                cx.notify();
+            }))
         }));
         Sidebar::<SidebarMenu>::new("nav")
             .w(px(if collapsed { 48. } else { 200. }))

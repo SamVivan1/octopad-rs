@@ -30,7 +30,10 @@ use super::ota::OtaError;
 use super::usb::{self, Flasher, ProcessFlasher};
 
 /// First automatic check after start, so the page is not stale after a restart.
-const FIRST_CHECK_AFTER: Duration = Duration::from_secs(20);
+const FIRST_CHECK_AFTER: Duration = Duration::from_secs(5);
+/// A failed first check (no network yet right after login) is tried again.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
+const RETRIES: u8 = 3;
 /// How often the clock is looked at for the next automatic check.
 const LOOK_EVERY: Duration = Duration::from_secs(3600);
 /// How long the pad has to report the new version after a firmware update.
@@ -132,6 +135,11 @@ pub struct UpdateRuntime {
     confirm_timeout: Duration,
     started: Option<Instant>,
     first_done: bool,
+    /// The next retry of a failed first check, and how many are left.
+    retry_at: Option<Instant>,
+    retries_left: u8,
+    /// What the last "update available" toast was about, so it is said once.
+    announced: Option<(Option<String>, Option<String>)>,
     last_look: Option<Instant>,
 }
 
@@ -547,6 +555,9 @@ impl UpdateRuntime {
             confirm_timeout: CONFIRM_TIMEOUT,
             started: None,
             first_done: false,
+            retry_at: None,
+            retries_left: RETRIES,
+            announced: None,
             last_look: None,
         }
     }
@@ -721,6 +732,20 @@ impl UpdateRuntime {
                 self.first_done = true;
                 self.last_look = Some(now);
                 self.check();
+                self.retry_at = Some(now + RETRY_AFTER);
+            } else if let Some(at) = self.retry_at.filter(|at| now >= *at) {
+                // Still not reached: try again a few times, then wait for the
+                // regular schedule. A reached feed (any phase but "error")
+                // ends the retries.
+                let phase = self.state().phase;
+                if phase == "error" && self.retries_left > 0 {
+                    self.retries_left -= 1;
+                    self.retry_at = Some(at + RETRY_AFTER);
+                    self.last_look = Some(now);
+                    self.check();
+                } else if phase != "checking" {
+                    self.retry_at = None;
+                }
             } else if self.first_done
                 && self
                     .last_look
@@ -730,6 +755,14 @@ impl UpdateRuntime {
                 if now_unix() - self.last_check() >= CHECK_INTERVAL_S {
                     self.check();
                 }
+            }
+        }
+        let state = self.state();
+        if let Some(text) = state.headline() {
+            let offered = (state.app_version.clone(), state.firmware_version.clone());
+            if self.announced.as_ref() != Some(&offered) {
+                events.push(Event::toast(crate::event::Level::Info, text));
+                self.announced = Some(offered);
             }
         }
         let mut shared = lock(&self.shared);
