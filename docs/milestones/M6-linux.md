@@ -19,7 +19,7 @@ whether the split was done properly: if porting needs changes outside the
 | M6-05 | done | claude | 2026-12-14 | Tray on Linux | the M3 tray choice works under a modern desktop (AppIndicator); menu behaviour matches Windows |
 | M6-06 | done | claude | 2026-12-14 | Single instance on Linux | D-Bus name or lock file; second launch raises the window |
 | M6-07 | done | claude | 2026-12-14 | Config compatibility on Linux | the same `$XDG_CONFIG_HOME`/`~/.config` path the Python app uses (verify, do not assume `%APPDATA%` logic) |
-| M6-08 | todo | — | — | Packaging | a runnable artifact (AppImage or archive) with the GPUI runtime dependencies documented |
+| M6-08 | done | claude | 2026-12-14 | Packaging | a runnable artifact (AppImage or archive) with the GPUI runtime dependencies documented |
 | M6-09 | todo | — | — | Linux hardware checklist | USB, BLE, both-links, pad state, actions, OTA checked on Linux and signed off in the log |
 
 ## Design notes
@@ -42,3 +42,6 @@ whether the split was done properly: if porting needs changes outside the
 | 2026-12-14 | M6-07 | — | Already covered by M7-04: the Linux data folder is ~/.config/octopad exactly as linux-app/config.py hard-codes it (XDG_CONFIG_HOME is not consulted); unit-tested |
 | 2026-12-14 | M6-05 | — | Tray works through GTK on Linux (ADR 0014): `gtk::init` before the icon, pending GTK events drained from `Tray::poll`; no display means no tray and a closable window. Starts under WSL2 (X11) without a panic; the icon and menu are not checked on a real desktop |
 | 2026-12-14 | M6-06 | — | Single instance on Linux: first launch listens on a Unix socket in $XDG_RUNTIME_DIR, a second connects (wakes the first) and exits; a stale socket from a crash is replaced; failure to bind never blocks the launch. Two tests; no D-Bus involved |
+| 2026-12-14 | M6-01, M6-02 | — | Left `todo` on purpose. Serial (`serialport`, no libudev feature) and BLE (`btleplug` over BlueZ, already built for Linux) compile and their unit tests pass in WSL2, but WSL2 has no USB or Bluetooth: port identification by `WHO`, the 3-miss rule, NUS pairing and host-slot switching are unverified. |
+| 2026-12-14 | M6-09 | — | Left `todo`: needs a Linux desktop with a pad (USB, BLE, both links, actions, OTA). Nothing here substitutes for it. |
+| 2026-12-14 | M6-08 | — | `packaging/linux/build-archive.sh` built a release archive in WSL2 (octopad-0.1.0-linux-x86_64.tar.gz, 20 MB: binary, .desktop, icon, install.sh, README with the runtime package list). AppImage not done; the install script itself was not run |
