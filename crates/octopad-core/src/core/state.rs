@@ -16,10 +16,11 @@ use crate::ha::http::UreqHttp;
 use crate::ha::runtime::HaRuntime;
 use crate::link::LinkManager;
 use crate::protocol::ButtonEvent;
-use crate::snapshot::{DeviceState, Snapshot, TransportState, UpdateState};
+use crate::snapshot::{DeviceState, Snapshot, TransportState};
 use crate::storage::{self, CorePaths};
 use crate::transport::ble::BleHandle;
 use crate::transport::manager::SerialManager;
+use crate::update::runtime::{SilentInstaller, UpdateRuntime};
 
 /// Gap between lines of an action-table sync (the pad's CDC buffer is small).
 pub(super) const SYNC_GAP: Duration = Duration::from_millis(8);
@@ -50,7 +51,7 @@ pub(super) struct AppState {
     pub(super) device: DeviceState,
     pub(super) pad_synced: Option<bool>,
     pub(super) ha_rt: HaRuntime,
-    pub(super) updates: UpdateState,
+    pub(super) update_rt: UpdateRuntime,
     pub(super) serial_io: Option<SerialManager>,
     pub(super) sync: Option<ActionSync>,
     pub(super) ble_io: Option<BleHandle>,
@@ -121,6 +122,12 @@ impl AppState {
             (config.active_mode_index as usize).min(config.modes.len().saturating_sub(1)) as u8;
 
         let ha_rt = HaRuntime::new(paths.clone(), Arc::new(UreqHttp), false);
+        let update_rt = UpdateRuntime::new(
+            paths.clone(),
+            Arc::new(UreqHttp),
+            Arc::new(SilentInstaller),
+            app_version.clone(),
+        );
 
         Self {
             paths,
@@ -138,7 +145,7 @@ impl AppState {
             device: DeviceState::default(),
             pad_synced: None,
             ha_rt,
-            updates: UpdateState::default(),
+            update_rt,
             serial_io: None,
             sync: None,
             ble_io: None,
@@ -174,6 +181,14 @@ impl AppState {
     pub(super) fn poll_ha(&mut self, now: Instant) -> (Vec<Event>, bool) {
         let events = self.ha_rt.poll(now);
         (events, self.ha_rt.take_changed())
+    }
+
+    /// Update checks and installs; true in `changed` when the snapshot differs.
+    pub(super) fn poll_updates(&mut self, now: Instant) -> (Vec<Event>, bool) {
+        self.update_rt
+            .set_pad_version(self.device.firmware_version.clone());
+        let events = self.update_rt.poll(now);
+        (events, self.update_rt.take_changed())
     }
 
     pub(super) fn refresh_flags(&self) {
@@ -245,7 +260,7 @@ impl AppState {
             apps: self.apps.clone(),
             audio_outputs: self.audio_outputs.clone(),
             ha: self.ha_rt.state().clone(),
-            updates: self.updates.clone(),
+            updates: self.update_rt.state(),
         }
     }
 

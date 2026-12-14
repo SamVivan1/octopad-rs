@@ -1,18 +1,16 @@
-//! App and firmware updates (answered honestly until M5).
-
+//! App and firmware updates.
 use crate::command::Command;
+use crate::core::state::AppState;
 use crate::event::Event;
 
-use crate::core::state::AppState;
-
-pub(in crate::core) fn handle(_state: &mut AppState, command: Command) -> Vec<Event> {
+pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Event> {
     let mut events = Vec::new();
     match command {
-        Command::CheckUpdates
-        | Command::InstallAppUpdate
-        | Command::InstallFirmware
-        | Command::CancelUpdate => events.push(Event::Unsupported {
-            command: "updates - land in M5".into(),
+        Command::CheckUpdates => state.update_rt.check(),
+        Command::InstallAppUpdate => state.update_rt.install_app(),
+        Command::CancelUpdate => state.update_rt.cancel(),
+        Command::InstallFirmware => events.push(Event::Unsupported {
+            command: "installFirmware - the pad update lands in M5-04 and M5-05".into(),
         }),
         _ => unreachable!("apply() routes only this group here"),
     }

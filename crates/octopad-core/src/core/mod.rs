@@ -133,6 +133,8 @@ impl Core {
             let platform = crate::platform::create();
             state.ha_rt.enable_network();
             state.ha_rt.start();
+            state.update_rt.enable_network();
+            state.update_rt.start();
             state.jobs = start_action_runner(platform.system, &state, &command_tx, &subscribers);
             state.outputs_source = platform.outputs;
             state.audio_outputs = (state.outputs_source)();
@@ -158,7 +160,9 @@ impl Core {
                             let mut events = state.poll_serial(now);
                             let (ha_events, ha_changed) = state.poll_ha(now);
                             events.extend(ha_events);
-                            if !events.is_empty() || ha_changed {
+                            let (update_events, update_changed) = state.poll_updates(now);
+                            events.extend(update_events);
+                            if !events.is_empty() || ha_changed || update_changed {
                                 for event in events.drain(..) {
                                     broadcast(&worker_subscribers, Update::Event(event));
                                 }

@@ -1326,7 +1326,64 @@ impl OctoPadApp {
     ) -> impl IntoElement {
         let p = self.palette(cx);
         let updates = &self.snapshot.updates;
-
+        let busy = matches!(
+            updates.phase.as_str(),
+            "checking" | "downloading" | "installing"
+        );
+        let app_ready = updates.app_version.is_some() && !busy;
+        let firmware_ready = updates.firmware_version.is_some() && !busy;
+        let status_colour = match updates.phase.as_str() {
+            "error" => p.err,
+            "available" | "done" => p.ok,
+            _ => p.muted,
+        };
+        let row = |label: &'static str, value: String| {
+            h_flex()
+                .gap_2()
+                .child(muted_text(&p, label))
+                .child(div().flex_1())
+                .child(div().text_sm().child(value))
+        };
+        let offered = |version: &Option<String>| match version {
+            Some(v) => format!("v{v} available"),
+            None => "up to date".to_string(),
+        };
+        let mut actions = h_flex().gap_2().child(self.action_button(
+            "check-updates",
+            "Check for updates",
+            !busy,
+            Command::CheckUpdates,
+            cx,
+        ));
+        if app_ready {
+            actions = actions.child(self.action_button(
+                "install-app",
+                "Install app update",
+                true,
+                Command::InstallAppUpdate,
+                cx,
+            ));
+        }
+        if firmware_ready {
+            actions = actions.child(self.action_button(
+                "install-firmware",
+                "Update pad firmware",
+                false,
+                Command::InstallFirmware,
+                cx,
+            ));
+        }
+        if matches!(updates.phase.as_str(), "downloading" | "installing") {
+            actions = actions.child(self.action_button(
+                "cancel-update",
+                "Cancel",
+                false,
+                Command::CancelUpdate,
+                cx,
+            ));
+        }
+        let progress = (updates.progress.clamp(0.0, 1.0) * 100.0) as u32;
+        let notes = updates.notes_url.clone();
         v_flex()
             .flex_1()
             .min_h_0()
@@ -1335,72 +1392,49 @@ impl OctoPadApp {
             .child(div().text_lg().text_color(p.text()).child("Updates"))
             .child(
                 card(&p)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(muted_text(&p, "Application"))
-                            .child(div().flex_1())
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .child(format!("v{}", self.snapshot.app_version)),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(muted_text(&p, "Pad firmware"))
-                            .child(div().flex_1())
-                            .child(
-                                div().text_sm().child(
-                                    self.snapshot
-                                        .device
-                                        .firmware_version
-                                        .clone()
-                                        .unwrap_or_else(|| "—".into()),
-                                ),
-                            ),
-                    )
+                    .child(row("Application", format!("v{}", self.snapshot.app_version)))
+                    .child(row("App update", offered(&updates.app_version)))
+                    .child(row(
+                        "Pad firmware",
+                        self.snapshot
+                            .device
+                            .firmware_version
+                            .clone()
+                            .unwrap_or_else(|| "not connected".into()),
+                    ))
+                    .child(row("Firmware update", offered(&updates.firmware_version)))
                     .child(
                         h_flex()
                             .gap_2()
                             .child(muted_text(&p, "Status"))
                             .child(div().flex_1())
-                            .child(div().text_sm().child(if updates.message.is_empty() {
-                                updates.phase.clone()
-                            } else {
-                                updates.message.clone()
-                            })),
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(p.color(status_colour))
+                                    .child(if updates.message.is_empty() {
+                                        updates.phase.clone()
+                                    } else {
+                                        updates.message.clone()
+                                    }),
+                            ),
                     )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(self.action_button(
-                                "check-updates",
-                                "Check for updates",
-                                true,
-                                Command::CheckUpdates,
-                                cx,
-                            ))
-                            .child(self.action_button(
-                                "install-app",
-                                "Install app update",
-                                false,
-                                Command::InstallAppUpdate,
-                                cx,
-                            ))
-                            .child(self.action_button(
-                                "install-firmware",
-                                "Install firmware",
-                                false,
-                                Command::InstallFirmware,
-                                cx,
-                            )),
-                    ),
+                    .when(busy && updates.phase != "checking", |card| {
+                        card.child(muted_text(&p, format!("{progress}%")))
+                    })
+                    .child(actions)
+                    .children(notes.map(|url| {
+                        div()
+                            .id("release-notes")
+                            .text_xs()
+                            .text_color(p.accent())
+                            .child("Release notes")
+                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                    })),
             )
             .child(muted_text(
                 &p,
-                "Signed feed verification, download and flashing arrive in milestone M5.",
+                "Updates come from the signed release feed; a download is installed only when its size and checksum match.",
             ))
     }
 }

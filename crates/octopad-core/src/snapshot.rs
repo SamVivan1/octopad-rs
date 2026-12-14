@@ -67,7 +67,7 @@ pub struct HaEntity {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateState {
-    /// "idle", "checking", "downloading", "installing", "done", "failed".
+    /// "idle", "dev", "checking", "available", "downloading", "installing", "done", "error".
     pub phase: String,
     pub message: String,
     pub progress: f32,

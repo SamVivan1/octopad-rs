@@ -96,8 +96,8 @@ Status: **done** = ported and covered by a test or visible in the window ·
 
 | Behaviour | Status | Notes |
 |-----------|--------|-------|
-| Signed feed and manifest verification | planned | M5 (same feed as Python) |
-| App update download and install | planned | M5 |
+| Signed feed and manifest verification | done | same feed, key and refusals as Python (M5-01) |
+| App update download and install | done | checksummed download, silent Inno install, app quits (M5-03); portable replace not ported |
 | Firmware OTA over USB (espflash) | planned | M5 |
 | Firmware OTA over BLE | planned | M5 |
 | Version comparison, dev builds | done | `semver` + ported tests |
