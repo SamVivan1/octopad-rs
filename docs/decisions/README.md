@@ -12,7 +12,7 @@ consequences, alternatives rejected.
 | [0005](0005-honest-unsupported.md) | Unimplemented commands answer `Event::Unsupported` | accepted |
 | [0006](0006-file-dialogs.md) | File dialogs for import/export | **open** — decide in M3 |
 | [0007](0007-tray.md) | Tray implementation | **open** — decide in M3 |
-| [0008](0008-firmware-flashing.md) | How `espflash` is driven for USB OTA | **open** — decide in M5 |
+| [0008](0008-firmware-flashing.md) | How the flasher is driven for USB OTA | accepted |
 | [0009](0009-serialport.md) | `serialport` for USB serial | accepted |
 | [0010](0010-ble-stack.md) | `btleplug` + a private `tokio` runtime for Bluetooth LE | accepted |
 | [0011](0011-windows-crate.md) | `windows` crate for OS actions (SendInput, Core Audio, shell) | accepted |
