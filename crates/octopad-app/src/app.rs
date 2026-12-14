@@ -614,47 +614,63 @@ impl OctoPadApp {
     /// Windows order (minimize, maximize, close from left to right).
     fn window_lights(&self, window: &Window) -> impl IntoElement {
         let maximized = window.is_maximized();
-        let light = |id: &'static str, colour: u32, glyph: &'static str, run: fn(&mut Window)| {
-            div()
-                .id(id)
-                .group(id)
-                .occlude()
-                .size(px(14.))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .bg(rgb(colour))
-                .border_1()
-                .border_color(hsla(0., 0., 0., 0.25))
-                .hover(|style| style.opacity(0.85))
-                .on_click(move |_, window, _| run(window))
-                .child(
-                    div()
-                        .text_color(rgb(0x3b2a00))
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::BOLD)
-                        .invisible()
-                        .group_hover(id, |style| style.visible())
-                        .child(glyph),
-                )
-        };
+        let light =
+            |id: &'static str, colour: u32, glyph: &'static str, run: Rc<dyn Fn(&mut Window)>| {
+                div()
+                    .id(id)
+                    .group(id)
+                    .occlude()
+                    .size(px(14.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .bg(rgb(colour))
+                    .border_1()
+                    .border_color(hsla(0., 0., 0., 0.25))
+                    .hover(|style| style.opacity(0.85))
+                    .on_click(move |_, window, _| run(&mut *window))
+                    .child(
+                        div()
+                            .text_color(rgb(0x3b2a00))
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::BOLD)
+                            .invisible()
+                            .group_hover(id, |style| style.visible())
+                            .child(glyph),
+                    )
+            };
+        let has_tray = self.tray.is_some();
         h_flex()
             .gap_2()
             .ml_2()
-            .child(light("light-min", 0xfebc2e, "–", |window| {
-                window.minimize_window()
-            }))
+            .child(light(
+                "light-min",
+                0xfebc2e,
+                "–",
+                Rc::new(|window| window.minimize_window()),
+            ))
             .child(light(
                 "light-max",
                 0x28c840,
                 if maximized { "❐" } else { "+" },
-                |window| window.zoom_window(),
+                Rc::new(|window| window.zoom_window()),
             ))
-            .child(light("light-close", 0xff5f57, "×", |window| {
-                window.remove_window()
-            }))
+            .child(light(
+                "light-close",
+                0xff5f57,
+                "×",
+                Rc::new(move |window| {
+                    // `remove_window` skips the close handler, so go to the tray
+                    // here exactly like the handler does.
+                    if has_tray {
+                        crate::shell::set_visible(window, false);
+                    } else {
+                        window.remove_window();
+                    }
+                }),
+            ))
     }
 
     fn menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
