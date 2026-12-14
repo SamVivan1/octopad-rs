@@ -73,8 +73,9 @@ impl AppInstaller for SilentInstaller {
 /// The Python app version whose pad behaviour this app matches. A firmware
 /// image says which app it needs (`min_app`); the Rust app's own version
 /// (0.1.x) says nothing about that, so the check uses this instead. Raise it
-/// only after the new protocol features are ported.
-pub const PAD_PARITY_VERSION: &str = "2.9.2";
+/// only after the new protocol features are ported. 2.9.3 changed only the
+/// firmware signing key, so the pad behaves as 2.9.2 did.
+pub const PAD_PARITY_VERSION: &str = "2.9.3";
 
 /// The key of this app's asset in the manifest: `"rust-windows"` or
 /// `"rust-linux"`. The Python app owns `"windows"` and `"linux"` (its own
