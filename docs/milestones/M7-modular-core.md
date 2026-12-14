@@ -49,7 +49,7 @@ feature.
 | M7-06 | done | claude | 2026-12-14 | `platform/` layout per OS | `platform/windows/` (current `win.rs` moved), `platform/fallback.rs` (every method fails with an honest message), shared pure helpers stay in `platform/mod.rs` and `keys.rs`; `cargo test` still green on Windows |
 | M7-07 | todo | — | — | Core builds for Linux | `cargo check -p octopad-core --target x86_64-unknown-linux-gnu` passes using `fallback`; no `windows` crate in the Linux dependency graph (`cargo tree --target x86_64-unknown-linux-gnu`) |
 | M7-08 | done | claude | 2026-12-14 | Data directory through one function | `storage` resolves the config folder in one place (`%APPDATA%\OctoPad` on Windows; Linux path verified against `linux-app/config.py`, see M6-07); any new crate gets an ADR in `docs/decisions/` |
-| M7-09 | todo | — | — | Shell seam in `octopad-app` | A small trait set for tray, single-instance and autostart with the Windows implementations behind it; `app.rs` and `pages.rs` contain no OS-specific code or `windows` imports |
+| M7-09 | done | claude | 2026-12-14 | Shell seam in `octopad-app` | A small trait set for tray, single-instance and autostart with the Windows implementations behind it; `app.rs` and `pages.rs` contain no OS-specific code or `windows` imports |
 | M7-10 | todo | — | — | Document the layout | `docs/architecture.md` describes the new module map and "how to add a platform" and "how to add a command group"; the milestone table in `docs/plan.md` and `README.md` is accurate |
 
 ## Design notes
@@ -79,3 +79,4 @@ feature.
 | 2026-12-14 | M7-05 | — | `platform::create() -> PlatformBundle` (system actions, audio lister, app lister); `system_outputs()` and the `#[cfg]` blocks are gone from `core/`, and the app scanner choice moved there too |
 | 2026-12-14 | M7-06 | — | `platform/win.rs` moved to `platform/windows/mod.rs`; new `platform/fallback.rs` holds `UnsupportedPlatform` (still re-exported from `actions`); pure helpers stay in `platform/mod.rs` and `keys.rs` |
 | 2026-12-14 | M7-08 | — | `platform::data_dir()` is the only place that chooses the folder: `%APPDATA%\OctoPad` on Windows, `~/.config/octopad` elsewhere (verified in `linux-app/config.py`: it hard-codes `~/.config/octopad`, no XDG). No new crate needed, so no ADR; one new test |
+| 2026-12-14 | M7-09 | — | new `octopad-app/src/shell/` (`single.rs` API unchanged, `windows.rs`, `fallback.rs`); `set_visible` moved out of `tray.rs`; no `windows` import or `cfg` left in `app.rs`/`pages.rs`. No autostart exists in the app, so none was added; the tray itself stays in `tray.rs` (`tray-icon` is cross-platform, Linux specifics belong to M6-05) |

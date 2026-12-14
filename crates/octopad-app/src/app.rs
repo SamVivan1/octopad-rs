@@ -135,7 +135,7 @@ impl OctoPadApp {
                 if quitting.get() || !has_tray {
                     return true;
                 }
-                crate::tray::set_visible(window, false);
+                crate::shell::set_visible(window, false);
                 false
             });
         }
@@ -371,11 +371,11 @@ impl OctoPadApp {
         for action in actions {
             match action {
                 TrayAction::Show => {
-                    crate::tray::set_visible(window, true);
+                    crate::shell::set_visible(window, true);
                     window.activate_window();
                 }
                 TrayAction::Quit => {
-                    crate::tray::set_visible(window, true);
+                    crate::shell::set_visible(window, true);
                     window.activate_window();
                     self.request(Pending::Quit, cx);
                 }

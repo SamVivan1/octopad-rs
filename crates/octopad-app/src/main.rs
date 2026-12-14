@@ -7,7 +7,7 @@
 mod app;
 mod forms;
 mod pages;
-mod single;
+mod shell;
 mod theme;
 mod tray;
 
@@ -23,7 +23,8 @@ fn main() {
         .init();
 
     // A second launch wakes the first and ends here.
-    let single::Role::First { guard, wake } = single::acquire(single::NAME) else {
+    let shell::single::Role::First { guard, wake } = shell::single::acquire(shell::single::NAME)
+    else {
         return;
     };
 

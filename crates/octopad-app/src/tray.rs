@@ -118,34 +118,6 @@ impl Tray {
     }
 }
 
-/// Hide the window to the tray or bring it back. Windows only; elsewhere the
-/// window is minimised instead until M6.
-#[cfg(windows)]
-pub fn set_visible(window: &gpui_kit::Window, visible: bool) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_RESTORE, ShowWindow};
-
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    if let RawWindowHandle::Win32(handle) = handle.as_raw() {
-        let hwnd = HWND(handle.hwnd.get() as *mut _);
-        // SAFETY: `hwnd` belongs to this process's own live window; ShowWindow
-        // only changes its visibility.
-        unsafe {
-            let _ = ShowWindow(hwnd, if visible { SW_RESTORE } else { SW_HIDE });
-        }
-    }
-}
-
-#[cfg(not(windows))]
-pub fn set_visible(window: &gpui_kit::Window, visible: bool) {
-    if !visible {
-        window.minimize_window();
-    }
-}
-
 fn tooltip(health: Health) -> &'static str {
     match health {
         Health::Connected => "OctoPad - connected",
