@@ -196,6 +196,40 @@ fn hardware_commands_get_replies() {
     assert_eq!(after.name.as_deref(), Some(name.as_str()));
 }
 
+/// Prints every line the core sends and receives, with the time, in the same
+/// order of work as `pywire.py` (M8-07): connect, idle, `PING`, timings again.
+/// Compare the output with the Python app's wire log by eye.
+#[test]
+#[ignore = "talks to a real pad; prints the console transcript"]
+fn hardware_transcript() {
+    let mut options = CoreOptions::at(dir("transcript"));
+    options.hardware = true;
+    let core = Core::start(options);
+    let rx = core.subscribe();
+    let start = Instant::now();
+    let mut sent = (false, false);
+    while start.elapsed() < Duration::from_secs(13) {
+        if let Ok(Update::Event(Event::Console { direction, line })) =
+            rx.recv_timeout(Duration::from_millis(50))
+        {
+            println!("{:6.2} {direction:?} {line}", start.elapsed().as_secs_f32());
+        }
+        if !sent.0 && start.elapsed() > Duration::from_secs(9) {
+            sent.0 = true;
+            core.send(Command::SendCommand {
+                line: "PING".into(),
+            });
+        }
+        if !sent.1 && start.elapsed() > Duration::from_secs(10) {
+            sent.1 = true;
+            core.send(Command::SetTiming {
+                field: TimingField::DebounceMs,
+                value: 25,
+            });
+        }
+    }
+}
+
 /// Writes the default keymap to host slot 2 (index 1) only. Never run it
 /// against slot 1 unless that is what you want.
 #[test]
