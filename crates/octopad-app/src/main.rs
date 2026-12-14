@@ -4,6 +4,10 @@
 //! window. Everything a user can see comes from [`octopad_core::Snapshot`], and
 //! everything the user can do is an [`octopad_core::Command`].
 
+// Release builds on Windows are a GUI program: without this the installed app
+// opens a console window beside the main window.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod forms;
 mod pages;
