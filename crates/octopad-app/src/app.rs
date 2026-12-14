@@ -590,9 +590,10 @@ impl OctoPadApp {
                 .child(self.menu_button(cx))
                 .child(self.file_menu_button(cx))
                 .child(
-                    v_flex()
-                        .gap_0()
-                        .child(div().text_lg().text_color(p.text()).child("OctoPad"))
+                    h_flex()
+                        .gap_2()
+                        .items_baseline()
+                        .child(div().text_base().text_color(p.text()).child("OctoPad"))
                         .child(
                             div().text_xs().text_color(p.muted()).child(
                                 self.snapshot
