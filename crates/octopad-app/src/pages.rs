@@ -1,8 +1,12 @@
 //! Page bodies. Every value comes from the snapshot; every interaction is a
 //! [`Command`] sent to the core.
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tab::TabBar;
+use gpui_kit::component::{Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::{Action, Command, Direction, InputLinkPolicy, Level, TimingField, Trigger};
 
@@ -123,18 +127,20 @@ impl OctoPadApp {
             .min_h_0()
             .items_start()
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .p_4()
-                    .gap_3()
-                    .child(self.mode_switch(cx))
-                    .child(self.key_grid(cx)),
+                // The key grid scrolls on a short window instead of clipping.
+                div().flex_1().min_w_0().h_full().child(
+                    v_flex()
+                        .id("buttons-page")
+                        .size_full()
+                        .p_4()
+                        .gap_3()
+                        .overflow_y_scrollbar()
+                        .child(self.mode_switch(cx))
+                        .child(self.key_grid(cx)),
+                ),
             )
             .child(self.inspector(window, cx))
     }
-
     fn mode_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
         let active = self.snapshot.mode_index;
@@ -142,15 +148,16 @@ impl OctoPadApp {
             .gap_2()
             .items_center()
             .child(
-                h_flex()
-                    .gap_1()
-                    .p_1()
-                    .rounded_lg()
-                    .bg(p.panel())
-                    .border_1()
-                    .border_color(p.border())
-                    .child(self.mode_segment(0, "Desktop", active == 0, cx))
-                    .child(self.mode_segment(1, "Home Assistant", active == 1, cx)),
+                TabBar::new("modes")
+                    .segmented()
+                    .selected_index(active as usize)
+                    .on_click(cx.listener(|app, index: &usize, _, cx| {
+                        app.send(Command::SetMode {
+                            index: *index as u8,
+                        });
+                        cx.notify();
+                    }))
+                    .children(["Desktop", "Home Assistant"]),
             )
             .child(div().flex_1())
             .child(muted_text(
@@ -164,35 +171,6 @@ impl OctoPadApp {
                         .unwrap_or(0)
                 ),
             ))
-    }
-
-    fn mode_segment(
-        &self,
-        index: u8,
-        label: &str,
-        selected: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let p = self.palette(cx);
-        div()
-            .id(("mode", index as usize))
-            .h(px(28.))
-            .px_3()
-            .flex()
-            .items_center()
-            .rounded_md()
-            .bg(if selected { p.accent() } else { p.panel() })
-            .text_color(if selected {
-                p.color(p.accent_fg)
-            } else {
-                p.muted()
-            })
-            .text_sm()
-            .child(label.to_string())
-            .on_click(cx.listener(move |app, _, _, cx| {
-                app.send(Command::SetMode { index });
-                cx.notify();
-            }))
     }
 
     fn key_grid(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -237,9 +215,10 @@ impl OctoPadApp {
             })
             .border_2()
             .border_color(if selected { p.accent() } else { p.border() })
+            .cursor_pointer()
+            .hover(|style| style.border_color(p.accent()))
             .on_click(cx.listener(move |app, _, _, cx| {
                 app.send(Command::SelectButton { index: index as u8 });
-                app.kind_menu = None;
                 cx.notify();
             }))
             .child(
@@ -290,17 +269,19 @@ impl OctoPadApp {
     fn inspector(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
         let button = &self.snapshot.active_button;
+        // The header stays; the trigger tabs and the action rows scroll, so a
+        // button with many actions is still reachable.
         v_flex()
             .w(px(340.))
             .h_full()
-            .p_4()
-            .gap_3()
             .bg(p.panel())
             .border_l_1()
             .border_color(p.border())
             .child(
                 v_flex()
                     .gap_1()
+                    .p_4()
+                    .pb_2()
                     .child(
                         h_flex()
                             .items_center()
@@ -313,58 +294,55 @@ impl OctoPadApp {
                             )
                             .child(div().flex_1())
                             .child(div().text_xs().text_color(p.muted()).child(format!(
-                                        "{} · pin {}",
-                                        self.snapshot
-                                            .config
-                                            .mode(self.snapshot.mode_index as usize)
-                                            .map(|mode| mode.name.as_str())
-                                            .unwrap_or(""),
-                                        button.pin
-                                    ))),
+                                "{} · pin {}",
+                                self.snapshot
+                                    .config
+                                    .mode(self.snapshot.mode_index as usize)
+                                    .map(|mode| mode.name.as_str())
+                                    .unwrap_or(""),
+                                button.pin
+                            ))),
                     )
                     .child(Input::new(&self.label_input)),
             )
-            .child(self.trigger_tabs(cx))
-            .child(self.trigger_section(self.trigger_tab, window, cx))
+            .child(div().px_4().pb_2().child(self.trigger_tabs(cx)))
+            .child(
+                div().flex_1().min_h_0().child(
+                    v_flex()
+                        .id("inspector-actions")
+                        .size_full()
+                        .px_4()
+                        .pb_4()
+                        .overflow_y_scrollbar()
+                        .child(self.trigger_section(self.trigger_tab, window, cx)),
+                ),
+            )
     }
-
-    /// Single / Double / Hold, each with how many real actions it holds.
     fn trigger_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette(cx);
-        h_flex()
-            .gap_1()
-            .children(Trigger::ALL.iter().map(|trigger| {
-                let trigger = *trigger;
-                let active = trigger == self.trigger_tab;
-                let count = self
-                    .snapshot
-                    .active_button
-                    .actions(trigger)
+        let labels = Trigger::ALL.iter().map(|trigger| {
+            let count = self
+                .snapshot
+                .active_button
+                .actions(*trigger)
+                .iter()
+                .filter(|action| !action.is_none())
+                .count();
+            format!("{} · {count}", trigger.label())
+        });
+        TabBar::new("triggers")
+            .segmented()
+            .selected_index(
+                Trigger::ALL
                     .iter()
-                    .filter(|action| !action.is_none())
-                    .count();
-                div()
-                    .id(format!("tab-{}", trigger.as_str()))
-                    .flex_1()
-                    .py_1()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .border_1()
-                    .border_color(if active { p.accent() } else { p.border() })
-                    .bg(if active { p.card() } else { p.panel() })
-                    .text_color(if active { p.text() } else { p.muted() })
-                    .child(format!("{} · {count}", trigger.label()))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.trigger_tab = trigger;
-                        app.kind_menu = None;
-                        cx.notify();
-                    }))
+                    .position(|trigger| *trigger == self.trigger_tab)
+                    .unwrap_or(0),
+            )
+            .on_click(cx.listener(|app, index: &usize, _, cx| {
+                app.trigger_tab = Trigger::ALL[*index];
+                cx.notify();
             }))
+            .children(labels)
     }
-
     fn trigger_section(
         &self,
         trigger: Trigger,
@@ -389,19 +367,11 @@ impl OctoPadApp {
                     )))
                     .child(div().flex_1())
                     .child(
-                        div()
-                            .id(format!("add-{}", trigger.as_str()))
-                            .w(px(22.))
-                            .h(px(22.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_md()
-                            .bg(p.card())
-                            .border_1()
-                            .border_color(p.border())
-                            .text_color(p.color(colour))
-                            .child("+")
+                        Button::new(format!("add-{}", trigger.as_str()))
+                            .ghost()
+                            .small()
+                            .icon(IconName::Plus)
+                            .tooltip("Add an action")
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.send(Command::AddAction {
                                     trigger,
@@ -416,7 +386,6 @@ impl OctoPadApp {
                     .into_any_element()
             }))
     }
-
     fn action_row(
         &self,
         trigger: Trigger,
@@ -444,25 +413,8 @@ impl OctoPadApp {
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(
-                        div()
-                            .id(format!("kind-{}-{index}", trigger.as_str()))
-                            .text_xs()
-                            .text_color(p.text())
-                            .child(format!("{kind_label} ▾"))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.kind_menu = if app.kind_menu == Some(index) {
-                                    None
-                                } else {
-                                    Some(index)
-                                };
-                                cx.notify();
-                            })),
-                    )
+                    .child(self.kind_picker(trigger, index, &action.kind, kind_label, cx))
                     .child(muted_text(&p, summary))
-                    .when(self.kind_menu == Some(index), |this| {
-                        this.child(self.kind_list(trigger, index, &action.kind, cx))
-                    })
                     .child(self.action_form(trigger, index, action, window, cx)),
             )
             .child(self.row_button(
@@ -495,43 +447,42 @@ impl OctoPadApp {
                 cx,
             ))
     }
-
-    /// Every kind from the core, one per line; picking one replaces the action
-    /// with that kind's defaults.
-    fn kind_list(
+    fn kind_picker(
         &self,
         trigger: Trigger,
         index: usize,
         current: &str,
+        label: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let p = self.palette(cx);
-        v_flex()
-            .rounded_md()
-            .border_1()
-            .border_color(p.border())
-            .bg(p.panel())
-            .children(Action::KINDS.iter().map(|(id, label)| {
-                let id = *id;
-                div()
-                    .id(format!("pick-{}-{index}-{id}", trigger.as_str()))
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .text_color(if id == current { p.accent() } else { p.text() })
-                    .child(*label)
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.send(Command::SetAction {
-                            trigger,
-                            index,
-                            action: octopad_core::config::default_action(id),
-                        });
-                        app.kind_menu = None;
-                        cx.notify();
-                    }))
-            }))
+        let entity = cx.entity();
+        let current = current.to_string();
+        Button::new(format!("kind-{}-{index}", trigger.as_str()))
+            .ghost()
+            .small()
+            .label(label.to_string())
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu.min_w(px(200.)).max_h(px(360.)).scrollable(true);
+                for (id, name) in Action::KINDS.iter() {
+                    let id = *id;
+                    let entity = entity.clone();
+                    menu = menu.item(PopupMenuItem::new(*name).checked(id == current).on_click(
+                        move |_, _, cx| {
+                            entity.update(cx, |app, cx| {
+                                app.send(Command::SetAction {
+                                    trigger,
+                                    index,
+                                    action: octopad_core::config::default_action(id),
+                                });
+                                cx.notify();
+                            });
+                        },
+                    ));
+                }
+                menu
+            })
     }
-
     fn row_button(
         &self,
         id: String,
@@ -540,33 +491,21 @@ impl OctoPadApp {
         command: Command,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let p = self.palette(cx);
-        div()
-            .id(id)
-            .w(px(24.))
-            .h(px(24.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_md()
-            .bg(p.panel())
-            .border_1()
-            .border_color(p.border())
-            .text_xs()
-            .text_color(if enabled {
-                p.muted()
-            } else {
-                p.color(p.border)
-            })
-            .child(label)
-            .when(enabled, |this| {
-                this.on_click(cx.listener(move |app, _, _, cx| {
-                    app.send(command.clone());
-                    cx.notify();
-                }))
-            })
+        let icon = match label {
+            "↑" => IconName::ArrowUp,
+            "↓" => IconName::ArrowDown,
+            _ => IconName::Close,
+        };
+        Button::new(id)
+            .ghost()
+            .small()
+            .icon(icon)
+            .disabled(!enabled)
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.send(command.clone());
+                cx.notify();
+            }))
     }
-
     // ---------------------------------------------------------------- console
     pub(crate) fn page_console(
         &self,
@@ -697,23 +636,12 @@ impl OctoPadApp {
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> impl IntoElement {
-        let p = self.palette(cx);
-        div()
-            .id(id)
-            .h(px(24.))
-            .px_2()
-            .flex()
-            .items_center()
-            .rounded_md()
-            .bg(p.card())
-            .text_color(p.text())
-            .border_1()
-            .border_color(p.border())
-            .text_xs()
-            .child(label)
+        Button::new(id)
+            .small()
+            .outline()
+            .label(label)
             .on_click(cx.listener(move |app, _, _, cx| on_click(app, cx)))
     }
-
     fn port_chip(
         &self,
         id: impl Into<ElementId>,
@@ -722,26 +650,20 @@ impl OctoPadApp {
         port: Option<String>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let p = self.palette(cx);
-        div()
-            .id(id)
-            .h(px(24.))
-            .px_2()
-            .flex()
-            .items_center()
-            .rounded_md()
-            .bg(p.card())
-            .text_color(p.text())
-            .border_1()
-            .border_color(if active { p.accent() } else { p.border() })
-            .text_xs()
-            .child(label)
-            .on_click(cx.listener(move |app, _, _, cx| {
-                app.send(Command::SelectUsbPort { name: port.clone() });
-                cx.notify();
-            }))
+        let chip =
+            Button::new(id)
+                .small()
+                .label(label)
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.send(Command::SelectUsbPort { name: port.clone() });
+                    cx.notify();
+                }));
+        if active {
+            chip.primary()
+        } else {
+            chip.outline()
+        }
     }
-
     // --------------------------------------------------------------- profiles
     pub(crate) fn page_profiles(
         &self,
@@ -757,7 +679,7 @@ impl OctoPadApp {
             .min_h_0()
             .p_4()
             .gap_3()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .child(div().text_lg().text_color(p.text()).child("Profiles"))
             .child(
                 h_flex()
@@ -985,30 +907,20 @@ impl OctoPadApp {
         command: Command,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let p = self.palette(cx);
-        div()
-            .id(id)
-            .h(px(28.))
-            .px_3()
-            .flex()
-            .items_center()
-            .rounded_md()
-            .bg(if primary { p.accent() } else { p.card() })
-            .text_color(if primary {
-                p.color(p.accent_fg)
-            } else {
-                p.text()
-            })
-            .border_1()
-            .border_color(p.border())
-            .text_sm()
-            .child(label)
-            .on_click(cx.listener(move |app, _, _, cx| {
-                app.send(command.clone());
-                cx.notify();
-            }))
+        let button =
+            Button::new(id)
+                .small()
+                .label(label)
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.send(command.clone());
+                    cx.notify();
+                }));
+        if primary {
+            button.primary()
+        } else {
+            button.outline()
+        }
     }
-
     // --------------------------------------------------------------- settings
     pub(crate) fn page_settings(
         &self,
@@ -1024,7 +936,7 @@ impl OctoPadApp {
             .min_h_0()
             .p_4()
             .gap_3()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .child(div().text_lg().text_color(p.text()).child("Settings"))
             .child(
                 card(&p)
@@ -1070,9 +982,7 @@ impl OctoPadApp {
                             .gap_2()
                             .child(muted_text(&p, "Input link"))
                             .child(div().flex_1())
-                            .child(self.link_segment(InputLinkPolicy::Auto, cx))
-                            .child(self.link_segment(InputLinkPolicy::Wired, cx))
-                            .child(self.link_segment(InputLinkPolicy::Bluetooth, cx)),
+                            .child(self.link_segment(cx)),
                     )
                     .child(
                         h_flex()
@@ -1193,8 +1103,7 @@ impl OctoPadApp {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(self.host_segment(0, cx))
-                            .child(self.host_segment(1, cx)),
+                            .child(self.host_segment(cx)),
                     ),
             )
             .child(
@@ -1361,58 +1270,39 @@ impl OctoPadApp {
             ))
     }
 
-    fn link_segment(&self, policy: InputLinkPolicy, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette(cx);
-        let selected = self.snapshot.links.policy == policy;
-        div()
-            .id(format!("policy-{}", policy.as_str()))
-            .h(px(26.))
-            .px_3()
-            .flex()
-            .items_center()
-            .rounded_md()
-            .bg(if selected { p.accent() } else { p.card() })
-            .text_color(if selected {
-                p.color(p.accent_fg)
-            } else {
-                p.muted()
-            })
-            .border_1()
-            .border_color(p.border())
-            .text_xs()
-            .child(title_case(policy.as_str()))
-            .on_click(cx.listener(move |app, _, _, cx| {
-                app.send(Command::SetInputLink { policy });
+    fn link_segment(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        const POLICIES: [InputLinkPolicy; 3] = [
+            InputLinkPolicy::Auto,
+            InputLinkPolicy::Wired,
+            InputLinkPolicy::Bluetooth,
+        ];
+        TabBar::new("input-link")
+            .segmented()
+            .small()
+            .selected_index(
+                POLICIES
+                    .iter()
+                    .position(|policy| *policy == self.snapshot.links.policy)
+                    .unwrap_or(0),
+            )
+            .on_click(cx.listener(|app, index: &usize, _, cx| {
+                app.send(Command::SetInputLink {
+                    policy: POLICIES[*index],
+                });
                 cx.notify();
             }))
+            .children(POLICIES.map(|policy| title_case(policy.as_str())))
     }
-
-    fn host_segment(&self, slot: u8, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette(cx);
-        let selected = self.snapshot.config.host_slot == slot;
-        div()
-            .id(("host", slot as usize))
-            .h(px(30.))
-            .px_4()
-            .flex()
-            .items_center()
-            .rounded_md()
-            .bg(if selected { p.accent() } else { p.card() })
-            .text_color(if selected {
-                p.color(p.accent_fg)
-            } else {
-                p.muted()
-            })
-            .border_1()
-            .border_color(p.border())
-            .text_sm()
-            .child(format!("Host {}", slot + 1))
-            .on_click(cx.listener(move |app, _, _, cx| {
-                app.send(Command::SetHostSlot { slot });
+    fn host_segment(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        TabBar::new("host-slot")
+            .segmented()
+            .selected_index(self.snapshot.config.host_slot as usize)
+            .on_click(cx.listener(|app, index: &usize, _, cx| {
+                app.send(Command::SetHostSlot { slot: *index as u8 });
                 cx.notify();
             }))
+            .children(["Host 1", "Host 2"])
     }
-
     // ---------------------------------------------------------------- updates
     pub(crate) fn page_updates(
         &self,
@@ -1531,11 +1421,10 @@ impl OctoPadApp {
                     })
                     .child(actions)
                     .children(notes.map(|url| {
-                        div()
-                            .id("release-notes")
-                            .text_xs()
-                            .text_color(p.accent())
-                            .child("Release notes")
+                        Button::new("release-notes")
+                            .link()
+                            .small()
+                            .label("Release notes")
                             .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
                     })),
             )

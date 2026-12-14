@@ -4,8 +4,9 @@
 //! `SetAction` that replaces the whole action. The only state kept here is
 //! widget state: one text input per (trigger, row, field).
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::config::{MEDIA_KEYS, SYSTEM_ACTION_PRESETS};
 use octopad_core::snapshot::{AppEntry, HaEntity};
@@ -127,23 +128,19 @@ impl OctoPadApp {
         edit: impl Fn(&mut Action) -> bool + 'static,
     ) -> AnyElement {
         let (trigger, index) = at;
-        let p = self.palette(cx);
-        div()
-            .id(id)
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .text_xs()
-            .border_1()
-            .border_color(if active { p.accent() } else { p.border() })
-            .bg(if active { p.card() } else { p.panel() })
-            .text_color(if active { p.text() } else { p.muted() })
-            .child(label.into())
-            .on_click(cx.listener(move |app, _, _, cx| {
-                app.edit_action(trigger, index, &edit);
-                cx.notify();
-            }))
-            .into_any_element()
+        let chip =
+            Button::new(id)
+                .xsmall()
+                .label(label)
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.edit_action(trigger, index, &edit);
+                    cx.notify();
+                }));
+        if active {
+            chip.primary().into_any_element()
+        } else {
+            chip.outline().into_any_element()
+        }
     }
 
     fn text_field(
@@ -217,13 +214,13 @@ impl OctoPadApp {
             .map(|entity| {
                 let chosen = entity.entity_id == entity_id;
                 let picked = entity.clone();
-                div()
-                    .id(id(&format!("entity-{}", entity.entity_id)))
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .text_color(if chosen { p.accent() } else { p.text() })
-                    .child(format!("[{}]  {}", entity.domain, entity.friendly_name))
+                Button::new(id(&format!("entity-{}", entity.entity_id)))
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .justify_start()
+                    .selected(chosen)
+                    .label(format!("[{}]  {}", entity.domain, entity.friendly_name))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         let picked = picked.clone();
                         app.edit_action(trigger, index, |action| {
@@ -249,22 +246,18 @@ impl OctoPadApp {
         let domain_chip = |name: Option<&str>, cx: &mut Context<Self>| {
             let on = self.ha_domain.as_deref() == name;
             let owned = name.map(str::to_string);
-            div()
-                .id(id(&format!("domain-{}", name.unwrap_or("all"))))
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .text_xs()
-                .border_1()
-                .border_color(if on { p.accent() } else { p.border() })
-                .bg(if on { p.card() } else { p.panel() })
-                .text_color(if on { p.text() } else { p.muted() })
-                .child(name.unwrap_or("All").to_string())
+            let chip = Button::new(id(&format!("domain-{}", name.unwrap_or("all"))))
+                .xsmall()
+                .label(name.unwrap_or("All").to_string())
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.ha_domain = owned.clone();
                     cx.notify();
-                }))
-                .into_any_element()
+                }));
+            if on {
+                chip.primary().into_any_element()
+            } else {
+                chip.outline().into_any_element()
+            }
         };
         let chips = h_flex()
             .gap_1()
@@ -281,11 +274,10 @@ impl OctoPadApp {
         } else {
             format!("{total} entities")
         };
-        let reload = div()
-            .id(id("reload"))
-            .text_xs()
-            .text_color(p.accent())
-            .child("Reload entities")
+        let reload = Button::new(id("reload"))
+            .link()
+            .xsmall()
+            .label("Reload entities")
             .on_click(cx.listener(|app, _, _, cx| {
                 app.send(Command::ReloadEntities { force: true });
                 cx.notify();
@@ -511,13 +503,13 @@ impl OctoPadApp {
                     .map(|app| {
                         let (path, name) = (app.id.clone(), app.name.clone());
                         let chosen = action.str_field("desktopId") == path;
-                        div()
-                            .id(id(&format!("app-{path}")))
-                            .px_2()
-                            .py_1()
-                            .text_xs()
-                            .text_color(if chosen { p.accent() } else { p.text() })
-                            .child(app.name.clone())
+                        Button::new(id(&format!("app-{path}")))
+                            .ghost()
+                            .small()
+                            .w_full()
+                            .justify_start()
+                            .selected(chosen)
+                            .label(app.name.clone())
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 let (path, name) = (path.clone(), name.clone());
                                 app.edit_action(trigger, index, |action| {
@@ -535,11 +527,10 @@ impl OctoPadApp {
                 } else {
                     format!("{total} applications")
                 };
-                let rescan = div()
-                    .id(id("rescan"))
-                    .text_xs()
-                    .text_color(p.accent())
-                    .child("Rescan Start Menu")
+                let rescan = Button::new(id("rescan"))
+                    .link()
+                    .xsmall()
+                    .label("Rescan Start Menu")
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.send(Command::RescanApps);
                         cx.notify();
@@ -609,11 +600,10 @@ impl OctoPadApp {
                         )
                         .into_any_element()
                     }));
-                let refresh = div()
-                    .id(id("refresh"))
-                    .text_xs()
-                    .text_color(p.accent())
-                    .child("Refresh device list")
+                let refresh = Button::new(id("refresh"))
+                    .link()
+                    .xsmall()
+                    .label("Refresh device list")
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.send(Command::RefreshAudioOutputs);
                         cx.notify();

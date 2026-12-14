@@ -8,21 +8,25 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, TitleBar, h_flex, v_flex};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::notification::{Notification, NotificationType};
+use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Theme, ThemeMode, TitleBar, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::*;
 use octopad_core::{
     Command, Core, CoreOptions, Direction, Event, Level, Snapshot, Trigger, Update,
 };
 
-use crate::pages::{Page, muted_text};
+use crate::pages::Page;
 use crate::theme::{Palette, palette};
 use crate::tray::{Tray, TrayAction};
-
-/// What a menu entry does when chosen.
-type MenuAction = Box<dyn Fn(&mut OctoPadApp, &mut Context<OctoPadApp>)>;
 
 /// What waits for the answer to "you have unsaved changes".
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,25 +57,18 @@ pub struct OctoPadApp {
     pub(crate) sidebar_collapsed: bool,
     pub(crate) console: Vec<(Direction, String)>,
     pub(crate) message: Option<(Level, String)>,
-    /// The message the expiry timer is counting for, and since when.
-    message_shown: Option<(Level, String)>,
-    message_at: Option<Instant>,
     /// Settings: new device name (widget state; sent as `RenameDevice`).
     pub(crate) rename_input: Entity<InputState>,
     /// Profiles: name for "Save as preset" (widget state).
     pub(crate) preset_input: Entity<InputState>,
     /// Started with `--hidden`: go to the tray once the window exists.
     start_hidden: bool,
-    /// The Menu dropdown (the Python window's Menu) is open.
-    pub(crate) menu_open: bool,
     window_title: String,
     /// The inspector's label field. Widget state only: the text it holds is
     /// sent as `SetLabel` and re-read from the snapshot.
     pub(crate) label_input: Entity<InputState>,
     /// Which trigger tab the inspector shows (widget state).
     pub(crate) trigger_tab: Trigger,
-    /// Which action row has its kind list open.
-    pub(crate) kind_menu: Option<usize>,
     /// The launch-app picker's filter box.
     pub(crate) app_filter: Entity<InputState>,
     /// One text input per (trigger, row, field) of the open action forms.
@@ -95,6 +92,8 @@ pub struct OctoPadApp {
     tray: Option<Tray>,
     /// Set while the unsaved-changes prompt is open.
     pub(crate) asking: Option<Pending>,
+    /// The prompt's dialog has been put on screen for `asking`.
+    prompt_shown: bool,
     /// Waiting for a save to land before doing this.
     saving_for: Option<Pending>,
     /// A second launch asking this window to show itself.
@@ -219,16 +218,12 @@ impl OctoPadApp {
             sidebar_collapsed: false,
             console: Vec::new(),
             message: None,
-            message_shown: None,
-            message_at: None,
             rename_input,
             preset_input,
-            menu_open: false,
             start_hidden: std::env::args().any(|arg| arg == "--hidden"),
             window_title: String::new(),
             label_input,
             trigger_tab: Trigger::Single,
-            kind_menu: None,
             app_filter,
             field_inputs: RefCell::new(HashMap::new()),
             field_subs: RefCell::new(Vec::new()),
@@ -243,6 +238,7 @@ impl OctoPadApp {
             console_scroll: ScrollHandle::new(),
             tray,
             asking: None,
+            prompt_shown: false,
             saving_for: None,
             wake,
             quitting,
@@ -255,7 +251,7 @@ impl OctoPadApp {
     }
 
     pub(crate) fn palette(&self, cx: &Context<Self>) -> Palette {
-        palette(cx.theme().mode)
+        palette(cx.theme())
     }
 
     /// Native open dialog (GPUI's own, see ADR 0006). The core reads and
@@ -317,6 +313,7 @@ impl OctoPadApp {
     }
 
     fn answer(&mut self, save: Option<bool>, cx: &mut Context<Self>) {
+        self.prompt_shown = false;
         let Some(pending) = self.asking.take() else {
             return;
         };
@@ -333,85 +330,77 @@ impl OctoPadApp {
         cx.notify();
     }
 
-    fn prompt(&self, pending: Pending, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette(cx);
+    /// The unsaved-changes question as a kit dialog. The three answers map to
+    /// `answer`; closing the dialog any other way (Esc, the corner button) is a
+    /// cancel.
+    fn open_prompt(&mut self, pending: Pending, window: &mut Window, cx: &mut Context<Self>) {
+        let entity = cx.entity();
         let is_delete = matches!(pending, Pending::DeleteUser(_));
-        let button = |id: &'static str, label: &'static str, primary: bool| {
-            div()
-                .id(id)
-                .h(px(32.))
-                .px_4()
-                .flex()
-                .items_center()
-                .rounded_lg()
-                .bg(if primary { p.accent() } else { p.card() })
-                .text_color(if primary {
-                    p.color(p.accent_fg)
-                } else {
-                    p.text()
-                })
-                .border_1()
-                .border_color(p.border())
-                .child(label)
+        let title = if is_delete {
+            "Delete preset"
+        } else {
+            "Unsaved changes"
         };
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(gpui_kit::black().opacity(0.45))
-            .child(
-                v_flex()
-                    .w(px(420.))
-                    .p_4()
-                    .gap_3()
-                    .rounded_lg()
-                    .bg(p.panel())
-                    .border_1()
-                    .border_color(p.border())
-                    .child(div().text_lg().child(match &pending {
-                        Pending::DeleteUser(_) => "Delete preset",
-                        _ => "Unsaved changes",
-                    }))
-                    .child(muted_text(
-                        &p,
-                        match &pending {
-                            Pending::DeleteUser(name) => {
-                                format!("Delete the preset '{name}'? This cannot be undone.")
-                            }
-                            _ => format!(
-                                "The profile has changes that are not saved. Save them before {}?",
-                                pending.verb()
-                            ),
-                        },
-                    ))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .justify_end()
-                            .child(
-                                button("ask-cancel", "Cancel", false)
-                                    .on_click(cx.listener(|app, _, _, cx| app.answer(None, cx))),
+        let text = match &pending {
+            Pending::DeleteUser(name) => {
+                format!("Delete the preset '{name}'? This cannot be undone.")
+            }
+            _ => format!(
+                "The profile has changes that are not saved. Save them before {}?",
+                pending.verb()
+            ),
+        };
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let answer = |entity: &Entity<Self>, save: Option<bool>| {
+                let entity = entity.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    entity.update(cx, |app, cx| app.answer(save, cx));
+                    window.close_dialog(cx);
+                }
+            };
+            let cancel = Button::new("ask-cancel")
+                .outline()
+                .label("Cancel")
+                .on_click(answer(&entity, None));
+            let discard = Button::new("ask-discard")
+                .label(if is_delete { "Delete" } else { "Don't save" })
+                .on_click(answer(&entity, Some(false)));
+            let discard = if is_delete {
+                discard.danger()
+            } else {
+                discard.outline()
+            };
+            dialog
+                .title(title)
+                .w(px(420.))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(text.clone()),
+                )
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(cancel)
+                        .child(discard)
+                        .when(!is_delete, |this| {
+                            this.child(
+                                Button::new("ask-save")
+                                    .primary()
+                                    .label("Save")
+                                    .on_click(answer(&entity, Some(true))),
                             )
-                            .child(
-                                button(
-                                    "ask-discard",
-                                    if is_delete { "Delete" } else { "Don't save" },
-                                    is_delete,
-                                )
-                                .on_click(cx.listener(|app, _, _, cx| app.answer(Some(false), cx))),
-                            )
-                            .when(!is_delete, |this| {
-                                this.child(button("ask-save", "Save", true).on_click(
-                                    cx.listener(|app, _, _, cx| app.answer(Some(true), cx)),
-                                ))
-                            }),
-                    ),
-            )
+                        }),
+                )
+                .on_close({
+                    let entity = entity.clone();
+                    move |_, _, cx| {
+                        entity.update(cx, |app, cx| app.answer(None, cx));
+                    }
+                })
+        });
     }
 
     /// Run what was clicked in the tray menu.
@@ -430,19 +419,22 @@ impl OctoPadApp {
             self.window_title = title.to_string();
             window.set_window_title(title);
         }
-        // A message stays 4 s, an error 6 s (the Python status bar).
-        if self.message != self.message_shown {
-            self.message_shown = self.message.clone();
-            self.message_at = self.message.as_ref().map(|_| Instant::now());
+        // Messages are kit notifications: they stack, time themselves out and
+        // can be dismissed. The page code only sets `message`.
+        if let Some((level, text)) = self.message.take() {
+            let kind = match level {
+                Level::Success => NotificationType::Success,
+                Level::Warning => NotificationType::Warning,
+                Level::Error => NotificationType::Error,
+                Level::Info => NotificationType::Info,
+            };
+            window.push_notification(Notification::new().message(text).with_type(kind), cx);
         }
-        if let (Some(at), Some((level, _))) = (self.message_at, self.message.as_ref()) {
-            let limit = if *level == Level::Error { 6 } else { 4 };
-            if at.elapsed() >= Duration::from_secs(limit) {
-                self.message = None;
-                self.message_shown = None;
-                self.message_at = None;
-                cx.notify();
-            }
+        if let Some(pending) = self.asking.clone()
+            && !self.prompt_shown
+        {
+            self.prompt_shown = true;
+            self.open_prompt(pending, window, cx);
         }
         let mut actions = Vec::new();
         while self.wake.try_recv().is_ok() {
@@ -584,9 +576,6 @@ impl OctoPadApp {
                 .px_3()
                 .gap_3()
                 .items_center()
-                .bg(p.panel())
-                .border_b_1()
-                .border_color(p.border())
                 .child(self.menu_button(cx))
                 .child(self.file_menu_button(cx))
                 .child(
@@ -611,166 +600,93 @@ impl OctoPadApp {
     }
 
     fn menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette(cx);
-        let collapsed = self.sidebar_collapsed;
-        div()
-            .id("menu")
+        Button::new("menu")
             // Inside the title bar a plain child is part of the drag area and the
             // system swallows the click; occluding makes it an ordinary button.
             .occlude()
-            .w(px(32.))
-            .h(px(32.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_lg()
-            .bg(p.card())
-            .border_1()
-            .border_color(p.border())
-            .text_color(p.muted())
-            .child("☰")
-            .on_click(cx.listener(move |app, _, _, cx| {
-                app.sidebar_collapsed = !collapsed;
+            .ghost()
+            .icon(IconName::PanelLeft)
+            .tooltip("Show or hide the sidebar")
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.sidebar_collapsed = !app.sidebar_collapsed;
                 cx.notify();
             }))
     }
 
-    fn file_menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette(cx);
-        div()
-            .id("file-menu")
-            // Inside the title bar a plain child is part of the drag area and the
-            // system swallows the click; occluding makes it an ordinary button.
-            .occlude()
-            .h(px(32.))
-            .px_3()
-            .flex()
-            .items_center()
-            .rounded_lg()
-            .bg(if self.menu_open { p.accent() } else { p.card() })
-            .text_color(if self.menu_open {
-                p.color(p.accent_fg)
-            } else {
-                p.text()
-            })
-            .border_1()
-            .border_color(p.border())
-            .text_sm()
-            .child("Menu")
-            .on_click(cx.listener(|app, _, _, cx| {
-                app.menu_open = !app.menu_open;
+    /// One entry of the Menu dropdown: runs `run` on the window, then repaints.
+    fn menu_item(
+        entity: &Entity<Self>,
+        label: impl Into<SharedString>,
+        run: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> PopupMenuItem {
+        let entity = entity.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            entity.update(cx, |app, cx| {
+                run(app, cx);
                 cx.notify();
-            }))
+            });
+        })
     }
 
     /// The Python window's Menu: Save, Save as preset, Profiles, Built-in
     /// presets, About. Every entry does what its page button does.
-    fn menu_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette(cx);
-        let entry = |id: String, label: String, on_click: MenuAction| {
-            div()
-                .id(id)
-                .h(px(30.))
-                .px_3()
-                .flex()
-                .items_center()
-                .rounded_md()
-                .text_sm()
-                .text_color(p.text())
-                .hover(|style| style.bg(p.card()))
-                .child(label)
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.menu_open = false;
-                    on_click(app, cx);
-                    cx.notify();
-                }))
-        };
-        let heading = |text: &'static str| {
-            div()
-                .px_3()
-                .pt_2()
-                .text_xs()
-                .text_color(p.muted())
-                .child(text)
-        };
-        let mut panel = v_flex()
-            .absolute()
-            .top(px(58.))
-            .left(px(12.))
-            .w(px(260.))
-            .p_1()
-            .gap_0()
-            .rounded_lg()
-            .bg(p.panel())
-            .border_1()
-            .border_color(p.border())
-            .occlude()
-            .child(entry(
-                "menu-save".into(),
-                "Save".into(),
-                Box::new(|app, _| app.send(Command::Save)),
-            ))
-            .child(entry(
-                "menu-save-preset".into(),
-                "Save as Preset…".into(),
-                Box::new(|app, _| app.page = Page::Profiles),
-            ))
-            .child(heading("Profiles"))
-            .child(entry(
-                "menu-import".into(),
-                "Import Profile…".into(),
-                Box::new(|app, cx| app.pick_profile_to_import(cx)),
-            ))
-            .child(entry(
-                "menu-export".into(),
-                "Export Profile…".into(),
-                Box::new(|app, cx| app.pick_profile_to_export(cx)),
-            ))
-            .child(heading("Built-in Presets"));
-        for (id, name, _) in octopad_core::config::BUILT_IN_PRESETS.iter() {
-            let id = id.to_string();
-            panel = panel.child(entry(
-                format!("menu-preset-{id}"),
-                name.to_string(),
-                Box::new(move |app, cx| app.request(Pending::ApplyBuiltIn(id.clone()), cx)),
-            ));
-        }
-        panel
-            .child(div().h(px(1.)).my_1().bg(p.border()))
-            .child(entry(
-                "menu-about".into(),
-                "About OctoPad".into(),
-                Box::new(|app, _| app.page = Page::Settings),
-            ))
+    fn file_menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity();
+        // Occluded by a wrapper: the popover listens for the mouse itself, and a
+        // bare title-bar child would start a window drag instead.
+        let button = Button::new("file-menu")
+            .outline()
+            .label("Menu")
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu
+                    .min_w(px(260.))
+                    .item(Self::menu_item(&entity, "Save", |app, _| {
+                        app.send(Command::Save)
+                    }))
+                    .item(Self::menu_item(&entity, "Save as Preset…", |app, _| {
+                        app.page = Page::Profiles
+                    }))
+                    .separator()
+                    .label("Profiles")
+                    .item(Self::menu_item(&entity, "Import Profile…", |app, cx| {
+                        app.pick_profile_to_import(cx)
+                    }))
+                    .item(Self::menu_item(&entity, "Export Profile…", |app, cx| {
+                        app.pick_profile_to_export(cx)
+                    }))
+                    .separator()
+                    .label("Built-in Presets");
+                for (id, name, _) in octopad_core::config::BUILT_IN_PRESETS.iter() {
+                    let id = id.to_string();
+                    menu = menu.item(Self::menu_item(
+                        &entity,
+                        name.to_string(),
+                        move |app, cx| app.request(Pending::ApplyBuiltIn(id.clone()), cx),
+                    ));
+                }
+                menu.separator()
+                    .item(Self::menu_item(&entity, "About OctoPad", |app, _| {
+                        app.page = Page::Settings
+                    }))
+            });
+        div().occlude().child(button)
     }
 
     fn save_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette(cx);
         let dirty = self.snapshot.dirty;
-        let label = if dirty { "Save •" } else { "Save" };
-        div()
-            .id("save")
-            // Inside the title bar a plain child is part of the drag area and the
-            // system swallows the click; occluding makes it an ordinary button.
+        let button = Button::new("save")
             .occlude()
-            .h(px(32.))
-            .px_4()
-            .flex()
-            .items_center()
-            .rounded_lg()
-            .bg(if dirty { p.accent() } else { p.card() })
-            .text_color(if dirty {
-                p.color(p.accent_fg)
-            } else {
-                p.muted()
-            })
-            .border_1()
-            .border_color(p.border())
-            .child(label)
+            .label(if dirty { "Save •" } else { "Save" })
             .on_click(cx.listener(|app, _, _, cx| {
                 app.send(Command::Save);
                 cx.notify();
-            }))
+            }));
+        if dirty {
+            button.primary()
+        } else {
+            button.outline()
+        }
     }
 
     fn pills(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -817,28 +733,29 @@ impl OctoPadApp {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
         let collapsed = self.sidebar_collapsed;
-        let width = if collapsed { 56. } else { 200. };
-
-        v_flex()
-            .w(px(width))
-            .h_full()
-            .py_2()
-            .gap_1()
-            .bg(p.panel())
-            .border_r_1()
-            .border_color(p.border())
-            .child(self.nav_item(Page::Buttons, "⌨", "Buttons", cx))
-            .child(self.nav_item(Page::Console, "▤", "Console", cx))
-            .child(self.nav_item(Page::Profiles, "🗂", "Profiles", cx))
-            .child(self.nav_item(Page::Settings, "⚙", "Settings", cx))
-            .child(self.nav_item(Page::Updates, "⬇", "Updates", cx))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .px_3()
-                    .text_xs()
-                    .text_color(p.muted())
-                    .child(if collapsed {
+        let entries = [
+            (Page::Buttons, "Buttons", IconName::LayoutDashboard),
+            (Page::Console, "Console", IconName::SquareTerminal),
+            (Page::Profiles, "Profiles", IconName::Folder),
+            (Page::Settings, "Settings", IconName::Settings),
+            (Page::Updates, "Updates", IconName::ArrowDown),
+        ];
+        let menu = SidebarMenu::new().children(entries.map(|(page, label, icon)| {
+            SidebarMenuItem::new(label)
+                .icon(icon)
+                .active(self.page == page)
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.page = page;
+                    cx.notify();
+                }))
+        }));
+        Sidebar::<SidebarMenu>::new("nav")
+            .w(px(if collapsed { 48. } else { 200. }))
+            .collapsed(collapsed)
+            .child(menu)
+            .footer(
+                SidebarFooter::new().child(div().px_2().text_xs().text_color(p.muted()).child(
+                    if collapsed {
                         String::new()
                     } else {
                         format!(
@@ -846,62 +763,9 @@ impl OctoPadApp {
                             self.snapshot.app_version,
                             octopad_core::API_VERSION
                         )
-                    }),
+                    },
+                )),
             )
-    }
-
-    fn nav_item(
-        &self,
-        page: Page,
-        glyph: &'static str,
-        label: &'static str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let p = self.palette(cx);
-        let active = self.page == page;
-        let collapsed = self.sidebar_collapsed;
-        div()
-            .id(format!("nav-{}", page as usize))
-            .mx_2()
-            .h(px(34.))
-            .px_3()
-            .flex()
-            .items_center()
-            .gap_3()
-            .rounded_lg()
-            .bg(if active {
-                p.color(p.card_active)
-            } else {
-                p.panel()
-            })
-            .border_1()
-            .border_color(if active { p.accent() } else { p.panel() })
-            .text_color(if active { p.accent() } else { p.muted() })
-            .child(glyph)
-            .when(!collapsed, |this| this.child(label))
-            .on_click(cx.listener(move |app, _, _, cx| {
-                app.page = page;
-                cx.notify();
-            }))
-    }
-
-    fn message_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette(cx);
-        let (level, message) = self.message.clone().unwrap_or((Level::Info, String::new()));
-        let colour = match level {
-            Level::Success => p.ok,
-            Level::Warning => p.warn,
-            Level::Error => p.err,
-            Level::Info => p.accent,
-        };
-        div()
-            .w_full()
-            .px_4()
-            .py_2()
-            .bg(p.color(colour))
-            .text_color(p.color(0xffffff))
-            .text_sm()
-            .child(message)
     }
 }
 
@@ -914,20 +778,21 @@ pub(crate) trait WhenExt: Sized {
 
 impl<T: Sized> WhenExt for T {}
 
+/// A status pill. The colour names the state (it is one of the palette's
+/// roles), and the kit's tag draws it.
 pub(crate) fn pill(p: &Palette, colour: u32, label: &str) -> impl IntoElement {
-    h_flex()
-        .gap_2()
-        .items_center()
-        .h(px(26.))
-        .px_3()
-        .rounded_full()
-        .bg(p.card())
-        .border_1()
-        .border_color(p.border())
-        .text_xs()
-        .text_color(p.text())
-        .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(p.color(colour)))
-        .child(label.to_string())
+    let tag = if colour == p.ok {
+        Tag::success()
+    } else if colour == p.warn {
+        Tag::warning()
+    } else if colour == p.err {
+        Tag::danger()
+    } else if colour == p.accent {
+        Tag::info()
+    } else {
+        Tag::secondary()
+    };
+    tag.rounded_full().child(label.to_string())
 }
 
 pub(crate) fn title_case(text: &str) -> String {
@@ -953,35 +818,30 @@ impl Render for OctoPadApp {
                 }
             }))
             .child(self.title_bar(cx))
-            .child(h_flex().flex_1().min_h_0().child(self.sidebar(cx)).child(
-                v_flex().flex_1().min_w_0().h_full().child(match page {
-                    Page::Buttons => self.page_buttons(window, cx).into_any_element(),
-                    Page::Console => self.page_console(window, cx).into_any_element(),
-                    Page::Profiles => self.page_profiles(window, cx).into_any_element(),
-                    Page::Settings => self.page_settings(window, cx).into_any_element(),
-                    Page::Updates => self.page_updates(window, cx).into_any_element(),
-                }),
-            ))
-            .when(self.menu_open, |this| {
-                this.child(
-                    div()
-                        .id("menu-backdrop")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.menu_open = false;
-                            cx.notify();
-                        })),
-                )
-                .child(self.menu_panel(cx))
-            })
-            .when(self.message.is_some(), |this| {
-                this.child(self.message_bar(cx))
-            })
-            .when(self.asking.is_some(), |this| {
-                this.child(self.prompt(self.asking.clone().unwrap_or(Pending::Quit), cx))
-            })
+            .child(
+                h_flex().flex_1().min_h_0().child(self.sidebar(cx)).child(
+                    v_flex().flex_1().min_w_0().h_full().child(
+                        // A new page fades in; the animation id carries the page so
+                        // it restarts on every switch and not on every repaint.
+                        div()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .child(match page {
+                                Page::Buttons => self.page_buttons(window, cx).into_any_element(),
+                                Page::Console => self.page_console(window, cx).into_any_element(),
+                                Page::Profiles => self.page_profiles(window, cx).into_any_element(),
+                                Page::Settings => self.page_settings(window, cx).into_any_element(),
+                                Page::Updates => self.page_updates(window, cx).into_any_element(),
+                            })
+                            .with_animation(
+                                ("page", page as usize),
+                                Animation::new(Duration::from_millis(220))
+                                    .with_easing(ease_out_quint()),
+                                |element, delta| element.opacity(delta),
+                            ),
+                    ),
+                ),
+            )
     }
 }

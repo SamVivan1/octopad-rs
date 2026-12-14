@@ -1,12 +1,12 @@
 //! The app palette.
 //!
-//! GPUI Kit ships light and dark themes; the pad only needs a handful of
-//! semantic roles, so they are named once here instead of being spelled out in
-//! every page. Values follow the Windows light/dark appearance that
-//! [`crate::app::OctoPadApp`] reads from the window at startup.
-
-use gpui_kit::component::ThemeMode;
-use gpui_kit::{Rgba, rgb};
+//! GPUI Kit owns the colours: its theme follows the Windows light/dark
+//! appearance and every kit component (buttons, tabs, sidebar, dialogs) draws
+//! from it. The pad only needs a handful of semantic roles for its own cards
+//! and key tiles, so they are read from that same theme instead of a second,
+//! hand-picked set; the app and the kit can then never disagree.
+use gpui_kit::component::Theme;
+use gpui_kit::{Hsla, Rgba, rgb};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
@@ -33,75 +33,52 @@ impl Palette {
     pub fn color(&self, value: u32) -> Rgba {
         rgb(value)
     }
-
     pub fn bg(&self) -> Rgba {
         rgb(self.bg)
     }
-
     pub fn panel(&self) -> Rgba {
         rgb(self.panel)
     }
-
     pub fn card(&self) -> Rgba {
         rgb(self.card)
     }
-
     pub fn border(&self) -> Rgba {
         rgb(self.border)
     }
-
     pub fn text(&self) -> Rgba {
         rgb(self.text)
     }
-
     pub fn muted(&self) -> Rgba {
         rgb(self.muted)
     }
-
     pub fn accent(&self) -> Rgba {
         rgb(self.accent)
     }
 }
 
-const LIGHT: Palette = Palette {
-    bg: 0xf6f5f4,          // window background
-    panel: 0xffffff,       // sidebar / inspector
-    card: 0xffffff,        // key cards
-    card_active: 0xeaeefb, // selected key card
-    border: 0xd6d2cd,
-    text: 0x1d1d20,
-    muted: 0x6f6a66,
-    accent: 0x2a63d4,
-    accent_fg: 0xffffff,
-    ok: 0x1f8a4c,
-    warn: 0xb57600,
-    err: 0xc02a2a,
-    trigger_single: 0x2a63d4,
-    trigger_double: 0x1f8a4c,
-    trigger_hold: 0xc4740a,
-};
+/// `Hsla` to the packed form the palette stores (alpha is dropped).
+fn pack(colour: Hsla) -> u32 {
+    let rgba = colour.to_rgb();
+    let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u32;
+    (channel(rgba.r) << 16) | (channel(rgba.g) << 8) | channel(rgba.b)
+}
 
-const DARK: Palette = Palette {
-    bg: 0x1e1e20,
-    panel: 0x26262a,
-    card: 0x2d2d32,
-    card_active: 0x323a52,
-    border: 0x3a3a41,
-    text: 0xf2f1ef,
-    muted: 0xa7a3a0,
-    accent: 0x7aa2f7,
-    accent_fg: 0x14161c,
-    ok: 0x53c07a,
-    warn: 0xe0a13a,
-    err: 0xf06a6a,
-    trigger_single: 0x7aa2f7,
-    trigger_double: 0x53c07a,
-    trigger_hold: 0xe0a13a,
-};
-
-pub fn palette(mode: ThemeMode) -> Palette {
-    match mode {
-        ThemeMode::Light => LIGHT,
-        ThemeMode::Dark => DARK,
+pub fn palette(theme: &Theme) -> Palette {
+    Palette {
+        bg: pack(theme.background),
+        panel: pack(theme.sidebar),
+        card: pack(theme.secondary),
+        card_active: pack(theme.accent),
+        border: pack(theme.border),
+        text: pack(theme.foreground),
+        muted: pack(theme.muted_foreground),
+        accent: pack(theme.primary),
+        accent_fg: pack(theme.primary_foreground),
+        ok: pack(theme.success),
+        warn: pack(theme.warning),
+        err: pack(theme.danger),
+        trigger_single: pack(theme.primary),
+        trigger_double: pack(theme.success),
+        trigger_hold: pack(theme.warning),
     }
 }
