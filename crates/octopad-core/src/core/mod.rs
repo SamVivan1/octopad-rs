@@ -11,6 +11,7 @@
 //! }
 //! ```
 
+mod device_io;
 mod handlers;
 mod state;
 #[cfg(test)]

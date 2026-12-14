@@ -1,0 +1,320 @@
+//! Everything that talks to the pad: lines in, lines out, presses, action-table sync.
+
+use super::info_console;
+use crate::event::{Direction, Event, Level};
+use crate::protocol::{ButtonEvent, TransportLink};
+use crate::snapshot::{DeviceState, TransportState};
+use crate::transport::ble::BleEvent;
+use crate::transport::manager::SerialEvent;
+use std::collections::VecDeque;
+use std::time::Instant;
+
+use super::state::{ActionSync, AppState, SAVE_TIMEOUT, SYNC_GAP};
+
+impl AppState {
+    pub(super) fn poll_ble(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        let Some(handle) = self.ble_io.as_ref() else {
+            return events;
+        };
+        let pending: Vec<BleEvent> = std::iter::from_fn(|| handle.try_event()).collect();
+        for event in pending {
+            match event {
+                BleEvent::Connected { name, address } => {
+                    self.ble = TransportState {
+                        connected: true,
+                        detail: Some(format!("{name} [{address}]")),
+                    };
+                    self.links.set_connected(TransportLink::Bluetooth, true);
+                    events.push(info_console(format!(
+                        "[BLE] Connected to {name} [{address}]"
+                    )));
+                }
+                BleEvent::Disconnected { reason } => {
+                    self.ble = TransportState {
+                        connected: false,
+                        detail: Some(reason.clone()),
+                    };
+                    self.links.set_connected(TransportLink::Bluetooth, false);
+                    self.forget_device_if_unplugged();
+                    events.push(info_console(format!("[BLE] {reason}")));
+                }
+                BleEvent::Line(line) => {
+                    events.extend(self.on_line(TransportLink::Bluetooth, line));
+                }
+                BleEvent::Sent(line) => {
+                    events.push(Event::console(Direction::Out, format!("[TX-BLE] {line}")));
+                }
+                BleEvent::Backlog(line) => events.push(info_console(format!("[BLE cache] {line}"))),
+            }
+        }
+        events
+    }
+
+    /// One line from the pad, on any link: show it, and learn from it.
+    pub(super) fn on_line(&mut self, link: TransportLink, line: String) -> Vec<Event> {
+        let mut events = vec![Event::console(Direction::In, line.clone())];
+        let upper = line.trim_start().to_ascii_uppercase();
+
+        if let Some(press) = crate::protocol::parse_button_event(&line) {
+            events.extend(self.on_press(link, press));
+        } else if upper.starts_with("HELLO:") {
+            match crate::protocol::parse_hello(&line) {
+                Some(hello) => {
+                    self.device.name = Some(hello.name);
+                    self.device.firmware_version = Some(hello.version).filter(|v| !v.is_empty());
+                }
+                None => events.push(info_console(
+                    "[REJECTED] that device does not identify as an OctoPad",
+                )),
+            }
+        } else if let Some(info) = crate::protocol::parse_info(&line) {
+            if !info.name.is_empty() {
+                self.device.name = Some(info.name);
+            }
+            if !info.version.is_empty() {
+                self.device.firmware_version = Some(info.version);
+            }
+            self.device.active_host = info.host.or(self.device.active_host);
+            self.device.protocol_version = info.proto.or(self.device.protocol_version);
+            self.device.app_attached = info.app.or(self.device.app_attached);
+            self.device.timing = info.timing.or(self.device.timing);
+        } else if let Some(timing) = crate::protocol::parse_timing_reply(&line) {
+            self.device.timing = Some(timing);
+        } else if upper.starts_with("ACTSAVED") {
+            if self
+                .sync
+                .as_ref()
+                .is_some_and(|s| s.save_deadline.is_some())
+            {
+                let total = self.sync.take().map_or(0, |s| s.total);
+                self.pad_synced = Some(true);
+                events.push(Event::toast(
+                    Level::Success,
+                    format!("Pad actions saved ({total} lines)"),
+                ));
+            }
+        } else if crate::protocol::is_error_reply(&line) {
+            if self.sync.is_some() {
+                events.push(self.fail_sync(format!("the pad refused {}", line.trim())));
+            } else {
+                events.push(Event::failed(format!(
+                    "The pad refused a command: {}",
+                    line.trim()
+                )));
+            }
+        } else if let Some(host) = line
+            .trim_start()
+            .get(..8)
+            .filter(|p| p.eq_ignore_ascii_case("HOST:OK:"))
+            .and_then(|_| crate::protocol::parse_host_line(&line))
+        {
+            self.device.active_host = Some(host);
+            events.push(Event::toast(
+                Level::Info,
+                format!("The pad is now on Host {host}"),
+            ));
+        } else if let Some(name) = line
+            .trim_start()
+            .get(..8)
+            .filter(|p| p.eq_ignore_ascii_case("NAME:OK:"))
+            .map(|_| line.trim_start()[8..].trim().to_string())
+            .filter(|name| !name.is_empty())
+        {
+            self.device.name = Some(name);
+        }
+        events
+    }
+
+    /// Write one line to the pad: the active link, else any link that is up.
+    pub(super) fn send_line(&mut self, line: &str) -> Result<Event, String> {
+        if crate::transport::framing::encode_line(line).is_none() {
+            return Err("A pad command needs 1-200 characters on one line".into());
+        }
+        let order: Vec<TransportLink> = match self.links.active_link() {
+            Some(link) => vec![link],
+            None => vec![TransportLink::Wired, TransportLink::Bluetooth],
+        };
+        for link in order {
+            let sent = match link {
+                TransportLink::Wired => self.write_usb(line),
+                TransportLink::Bluetooth => {
+                    self.ble.connected && self.ble_io.as_ref().is_some_and(|h| h.write_line(line))
+                }
+            };
+            if sent {
+                let tag = if link == TransportLink::Wired {
+                    "USB"
+                } else {
+                    "BLE"
+                };
+                return Ok(Event::console(
+                    Direction::Out,
+                    format!("[TX-{tag}] {}", line.trim()),
+                ));
+            }
+        }
+        Err("No pad connected".into())
+    }
+
+    pub(super) fn write_usb(&mut self, line: &str) -> bool {
+        self.serial.connected
+            && self
+                .serial_io
+                .as_mut()
+                .is_some_and(|m| m.write_line(line).is_ok())
+    }
+
+    pub(super) fn fail_sync(&mut self, reason: String) -> Event {
+        self.sync = None;
+        self.pad_synced = Some(false);
+        Event::failed(format!("Action sync stopped: {reason}"))
+    }
+
+    pub(super) fn start_sync(&mut self, now: Instant) -> Vec<Event> {
+        if !self.serial.connected {
+            self.pad_synced = Some(false);
+            return vec![Event::failed("Connect the pad over USB to sync actions")];
+        }
+        if self.sync.is_some() {
+            return vec![Event::toast(Level::Info, "Action sync already running")];
+        }
+        let lines: VecDeque<String> = crate::firmware::sync_payload(&self.config).into();
+        let total = lines.len();
+        self.pad_synced = None;
+        self.sync = Some(ActionSync {
+            lines,
+            total,
+            next_due: now,
+            save_deadline: None,
+        });
+        vec![info_console(format!(
+            "[SYNC] sending {total} lines to the pad"
+        ))]
+    }
+
+    /// Send what is due; never `ACTSAVE` after a failure.
+    pub(super) fn tick_sync(&mut self, now: Instant, events: &mut Vec<Event>) {
+        let Some(mut sync) = self.sync.take() else {
+            return;
+        };
+        if let Some(deadline) = sync.save_deadline {
+            if now >= deadline {
+                events.push(self.fail_sync("the pad did not confirm ACTSAVE".into()));
+            } else {
+                self.sync = Some(sync);
+            }
+            return;
+        }
+        while now >= sync.next_due {
+            let Some(line) = sync.lines.pop_front() else {
+                break;
+            };
+            if !self.write_usb(&line) {
+                events.push(self.fail_sync("USB write failed".into()));
+                return;
+            }
+            events.push(Event::console(Direction::Out, format!("[TX-USB] {line}")));
+            sync.next_due += SYNC_GAP;
+            if line.starts_with("ACTSAVE") {
+                sync.save_deadline = Some(now + SAVE_TIMEOUT);
+                break;
+            }
+        }
+        self.sync = Some(sync);
+    }
+
+    pub(super) fn send_events(&mut self, line: &str) -> Vec<Event> {
+        match self.send_line(line) {
+            Ok(event) => vec![event],
+            Err(message) => vec![Event::failed(message)],
+        }
+    }
+
+    /// Decide whether a press runs: right link, not a duplicate of the same
+    /// press from the other link within the dedupe window.
+    pub(super) fn on_press(&mut self, link: TransportLink, press: ButtonEvent) -> Vec<Event> {
+        let what = format!(
+            "{} button {} {} via {}",
+            press.mode.label(),
+            press.index + 1,
+            press.trigger.label(),
+            link.label()
+        );
+        if self.links.active_link() != Some(link) {
+            return vec![info_console(format!(
+                "[IGNORED] {what}: {} is not the active link",
+                link.label()
+            ))];
+        }
+        if !self.links.allows(link, &press) {
+            return vec![info_console(format!("[IGNORED] {what}: duplicate"))];
+        }
+        let events = vec![
+            info_console(format!("[PRESS] {what}")),
+            Event::ButtonPressed { link, press },
+        ];
+        if let Some(job) = self.job_for(&press) {
+            self.pending_jobs.push(job);
+        }
+        events
+    }
+
+    pub(super) fn forget_device_if_unplugged(&mut self) {
+        if !self.serial.connected && !self.ble.connected {
+            self.device = DeviceState::default();
+        }
+    }
+
+    pub(super) fn poll_serial(&mut self, now: Instant) -> Vec<Event> {
+        let mut events = self.poll_ble();
+        self.tick_sync(now, &mut events);
+        let Some(manager) = self.serial_io.as_mut() else {
+            return events;
+        };
+        let polled = manager.poll(now);
+        let mut ask_info = false;
+        for event in polled {
+            match event {
+                SerialEvent::Connected { port, hello } => {
+                    self.serial = TransportState {
+                        connected: true,
+                        detail: Some(port.name.clone()),
+                    };
+                    self.device.name = Some(hello.name.clone());
+                    self.device.firmware_version =
+                        Some(hello.version.clone()).filter(|v| !v.is_empty());
+                    self.links.set_connected(TransportLink::Wired, true);
+                    events.push(info_console(format!(
+                        "[CONNECTED] OctoPad \"{}\" on {}",
+                        hello.name, port.name
+                    )));
+                    ask_info = true;
+                }
+                SerialEvent::Disconnected { reason } => {
+                    self.serial = TransportState {
+                        connected: false,
+                        detail: Some(reason.clone()),
+                    };
+                    self.links.set_connected(TransportLink::Wired, false);
+                    self.forget_device_if_unplugged();
+                    events.push(info_console(format!("[DISCONNECTED] {reason}")));
+                    if self.sync.is_some() {
+                        events.push(self.fail_sync("USB disconnected".into()));
+                    }
+                }
+                SerialEvent::Line(line) => {
+                    events.extend(self.on_line(TransportLink::Wired, line));
+                }
+            }
+        }
+        // Learn the host slot and protocol; the reply feeds `on_line`.
+        if ask_info {
+            let timing = crate::protocol::timing_command(&self.config);
+            for line in [timing.as_str(), crate::protocol::INFO] {
+                events.extend(self.send_line(line).ok());
+            }
+        }
+        events
+    }
+}
