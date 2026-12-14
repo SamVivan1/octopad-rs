@@ -11,6 +11,9 @@ pub const FEED_URL: &str =
     "https://github.com/SamVivan1/octopad/releases/latest/download/latest.json";
 pub const SIGNATURE_URL: &str =
     "https://github.com/SamVivan1/octopad/releases/latest/download/latest.json.sig";
+/// The Rust app's own feed: app installers only, signed with `rust-app-2026`.
+pub const RUST_FEED_URL: &str =
+    "https://github.com/SamVivan1/octopad-rs/releases/latest/download/latest.json";
 pub const USER_AGENT: &str = "OctoPad-Updater";
 const TIMEOUT: Duration = Duration::from_secs(15);
 const LIMIT: usize = 65536;

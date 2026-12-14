@@ -92,6 +92,8 @@ pub fn platform_name() -> &'static str {
 struct Shared {
     state: UpdateState,
     manifest: Option<Manifest>,
+    /// The Rust app's own feed: the only source of app updates.
+    app_manifest: Option<Manifest>,
     /// Verified downloads by digest, kept for a retry.
     files: HashMap<String, PathBuf>,
     quit: bool,
@@ -107,6 +109,8 @@ pub struct UpdateRuntime {
     installer: Arc<dyn AppInstaller>,
     keys: Vec<(String, Vec<u8>)>,
     feed_url: String,
+    app_keys: Vec<(String, Vec<u8>)>,
+    app_feed_url: String,
     current_version: String,
     /// The version `min_app` is checked against ([`PAD_PARITY_VERSION`]).
     parity_version: String,
@@ -160,6 +164,8 @@ struct Job {
     installer: Arc<dyn AppInstaller>,
     keys: Vec<(String, Vec<u8>)>,
     feed_url: String,
+    app_keys: Vec<(String, Vec<u8>)>,
+    app_feed_url: String,
     current_version: String,
     /// The version `min_app` is checked against ([`PAD_PARITY_VERSION`]).
     parity_version: String,
@@ -191,11 +197,15 @@ impl Job {
         let Some(manifest) = shared.manifest.clone() else {
             return;
         };
-        // The feed's app version belongs to the Python installers unless it
-        // carries an asset for this app.
-        let app = (manifest.app.contains_key(self.platform)
-            && newer(&manifest.version, &self.current_version))
-        .then(|| manifest.version.clone());
+        // App updates come only from the Rust feed; the Python feed's app
+        // version belongs to the Python installers.
+        let app_manifest = shared.app_manifest.clone();
+        let app = app_manifest
+            .as_ref()
+            .filter(|m| {
+                m.app.contains_key(self.platform) && newer(&m.version, &self.current_version)
+            })
+            .map(|m| m.version.clone());
         let pad = shared
             .pad_version
             .clone()
@@ -206,9 +216,12 @@ impl Job {
             .filter(|fw| newer(&fw.version, &pad))
             .map(|fw| fw.version.clone());
         let available = app.is_some() || firmware.is_some();
-        shared.state.app_version = app;
+        shared.state.app_version = app.clone();
         shared.state.firmware_version = firmware;
-        shared.state.notes_url = Some(manifest.notes_url.clone());
+        shared.state.notes_url = Some(match (&app, &app_manifest) {
+            (Some(_), Some(m)) => m.notes_url.clone(),
+            _ => manifest.notes_url.clone(),
+        });
         shared.state.phase = if available { "available" } else { "idle" }.into();
         shared.state.message = if available {
             "An update is available"
@@ -224,7 +237,17 @@ impl Job {
         self.emit("checking", "Checking for updates", 0.0);
         match feed::load_with(&*self.http, &self.keys, &self.feed_url) {
             Ok(manifest) => {
-                lock(&self.shared).manifest = Some(manifest);
+                // A missing or unreadable Rust feed (nothing released yet, no
+                // network for that host) only means no app update.
+                let app_manifest = if self.app_feed_url == self.feed_url {
+                    Some(manifest.clone())
+                } else {
+                    feed::load_with(&*self.http, &self.app_keys, &self.app_feed_url).ok()
+                };
+                let mut shared = lock(&self.shared);
+                shared.manifest = Some(manifest);
+                shared.app_manifest = app_manifest;
+                drop(shared);
                 let stamp = json!({ "last_check": now_unix() });
                 // Failing to record only means we check again sooner.
                 let _ = storage::write_json(&self.paths.update_state_file(), &stamp);
@@ -237,7 +260,7 @@ impl Job {
     fn install_app(&self) {
         let (manifest, cached) = {
             let shared = lock(&self.shared);
-            (shared.manifest.clone(), shared.files.clone())
+            (shared.app_manifest.clone(), shared.files.clone())
         };
         let Some(manifest) = manifest else {
             return self.emit("error", "no app update can be installed from here", 0.0);
@@ -487,6 +510,8 @@ impl UpdateRuntime {
             installer,
             keys: super::keys::app_public_keys(),
             feed_url: feed::FEED_URL.into(),
+            app_keys: super::keys::rust_app_public_keys(),
+            app_feed_url: feed::RUST_FEED_URL.into(),
             current_version,
             parity_version: PAD_PARITY_VERSION.into(),
             platform: platform_name(),
@@ -517,9 +542,20 @@ impl UpdateRuntime {
     ) -> Self {
         self.keys = keys;
         self.feed_url = url.into();
+        // One fixture feed stands for both.
+        self.app_keys = self.keys.clone();
+        self.app_feed_url = self.feed_url.clone();
         self.platform = platform;
         // Fixtures use their own version numbers for both sides.
         self.parity_version = self.current_version.clone();
+        self
+    }
+
+    /// Tests give the app feed its own key and address.
+    #[cfg(test)]
+    pub fn with_app_feed(mut self, keys: Vec<(String, Vec<u8>)>, url: &str) -> Self {
+        self.app_keys = keys;
+        self.app_feed_url = url.into();
         self
     }
 
@@ -547,6 +583,8 @@ impl UpdateRuntime {
             installer: self.installer.clone(),
             keys: self.keys.clone(),
             feed_url: self.feed_url.clone(),
+            app_keys: self.app_keys.clone(),
+            app_feed_url: self.app_feed_url.clone(),
             current_version: self.current_version.clone(),
             parity_version: self.parity_version.clone(),
             platform: self.platform,
@@ -682,6 +720,67 @@ impl UpdateRuntime {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn app_updates_come_only_from_the_rust_feed() {
+        let python = Signer::new("app-test");
+        let rust = Signer::new("rust-test");
+        let mut py_doc = document("app-test");
+        py_doc["version"] = serde_json::json!("9.0.0");
+        let py_bytes = serde_json::to_vec(&py_doc).unwrap();
+        let mut rs_doc = document("rust-test");
+        rs_doc["version"] = serde_json::json!("0.2.0");
+        rs_doc["firmware"] = serde_json::Value::Null;
+        let app = rs_doc["app"]["windows"].clone();
+        rs_doc["app"] = serde_json::json!({ "rust-windows": app });
+        let rs_bytes = serde_json::to_vec(&rs_doc).unwrap();
+
+        let build = |with_rust_feed: bool| {
+            let http = Arc::new(FakeHttp::default());
+            http.route_bytes("py/latest.json", 200, py_bytes.clone());
+            http.route_bytes("py/latest.json.sig", 200, python.sign(&py_bytes));
+            if with_rust_feed {
+                http.route_bytes("rs/latest.json", 200, rs_bytes.clone());
+                http.route_bytes("rs/latest.json.sig", 200, rust.sign(&rs_bytes));
+            }
+            let root = std::env::temp_dir().join(format!(
+                "octopad-upd-two-{}-{with_rust_feed}",
+                std::process::id()
+            ));
+            UpdateRuntime::new(
+                CorePaths::at(root),
+                http,
+                Arc::new(Recorder(Mutex::new(Vec::new()), false)),
+                "0.1.0".into(),
+            )
+            .with_feed(
+                vec![python.public()],
+                "https://example.test/py/latest.json",
+                "rust-windows",
+            )
+            .with_app_feed(vec![rust.public()], "https://example.test/rs/latest.json")
+        };
+
+        // The Python feed offers app 9.0.0 for "windows" and firmware; neither
+        // makes the Rust app update itself.
+        let mut rt = build(false);
+        rt.check();
+        settle(&mut rt, &["available"]);
+        assert_eq!(rt.state().app_version, None);
+        assert!(rt.state().firmware_version.is_some());
+
+        let mut rt = build(true);
+        rt.check();
+        settle(&mut rt, &["available"]);
+        assert_eq!(rt.state().app_version.as_deref(), Some("0.2.0"));
+
+        // A feed signed with the Python key is not trusted for the app.
+        let mut rt =
+            build(true).with_app_feed(vec![python.public()], "https://example.test/rs/latest.json");
+        rt.check();
+        settle(&mut rt, &["available"]);
+        assert_eq!(rt.state().app_version, None);
+    }
+
     #[test]
     fn the_rust_app_never_takes_the_python_installer() {
         assert!(platform_name().starts_with("rust-"));

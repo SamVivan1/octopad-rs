@@ -1,0 +1,116 @@
+# A stable release is a v<version> tag whose version matches Cargo.toml.
+# It builds the Windows installer and the Linux archive, signs the Rust app's
+# own latest.json with RUST_APP_SIGNING_KEY and publishes. The app reads
+# releases/latest/download/latest.json of THIS repository; the pad firmware
+# feed stays with the Python repository.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches the crate version
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 \
+            | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="octopad-app"))')"
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME is not v$version"; exit 1; }
+
+  windows:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p octopad-app
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $version = "${env:GITHUB_REF_NAME}".TrimStart("v")
+          $exe = (Resolve-Path target\release\octopad-app.exe).Path
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DMyVersion=$version" "/DMyExe=$exe" /Odist packaging\windows\octopad.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/OctoPad-Rust-Setup-*.exe
+          if-no-files-found: error
+
+  linux:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libdbus-1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev libxdo-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libfontconfig-dev libssl-dev cmake clang
+      - run: cargo test --workspace --locked
+      - run: packaging/linux/build-archive.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/octopad-*-linux-*.tar.gz*
+          if-no-files-found: error
+
+  publish:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    # Holds the signing key; approvals and tag rules are set on this environment.
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: pip install cryptography
+      - name: Sign the update manifest
+        env:
+          RUST_APP_SIGNING_KEY: ${{ secrets.RUST_APP_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/rust-app.key.pem"
+          printf '%s\n' "$RUST_APP_SIGNING_KEY" > "$key"
+          python3 packaging/release/release_manifest.py \
+            --version "${GITHUB_REF_NAME#v}" --tag "$GITHUB_REF_NAME" \
+            --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
+            --windows dist/OctoPad-Rust-Setup-"${GITHUB_REF_NAME#v}".exe \
+            --key "$key" --out dist
+          rm -f "$key"
+          python3 packaging/release/release_manifest.py --verify dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "::error::$GITHUB_REF_NAME is already published; release a new version instead"
+            exit 1
+          fi
+          (cd dist && sha256sum OctoPad-Rust-Setup-*.exe octopad-*.tar.gz > SHA256SUMS.txt)
+          # Draft, upload everything, publish last: the app never sees a
+          # half-uploaded release.
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "OctoPad (Rust) $GITHUB_REF_NAME" \
+            --notes "Windows: run the installer. Linux: unpack the archive and run install.sh. In-app update is offered on Windows only."
+          gh release upload "$GITHUB_REF_NAME" dist/OctoPad-Rust-Setup-*.exe dist/octopad-*.tar.gz \
+            dist/SHA256SUMS.txt dist/latest.json dist/latest.json.sig
+          gh release edit "$GITHUB_REF_NAME" --draft=false
