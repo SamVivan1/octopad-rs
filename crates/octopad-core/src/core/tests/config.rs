@@ -129,3 +129,31 @@ fn host_slot_is_persisted_separately_from_the_profile() {
     let stored = std::fs::read_to_string(dir.join("config.json")).unwrap();
     assert!(stored.contains("\"hostSlot\": 1"));
 }
+
+#[test]
+fn an_unnamed_key_is_renamed_after_its_action_and_a_named_one_is_not() {
+    let mut state = state();
+    state.apply(Command::SelectButton { index: 3 });
+    let launch = octopad_core_action("launch_app", "appName", "Blender 5.3");
+    state.apply(Command::SetAction {
+        trigger: Trigger::Single,
+        index: 0,
+        action: launch,
+    });
+    assert_eq!(state.snapshot().active_button.label, "Blender 5.3");
+
+    state.apply(Command::SetLabel {
+        text: "My 3D".into(),
+    });
+    let other = octopad_core_action("launch_app", "appName", "Bambu Studio");
+    state.apply(Command::SetAction {
+        trigger: Trigger::Single,
+        index: 0,
+        action: other,
+    });
+    assert_eq!(state.snapshot().active_button.label, "My 3D");
+}
+
+fn octopad_core_action(kind: &str, field: &str, value: &str) -> crate::Action {
+    crate::Action::new(kind).with(field, serde_json::json!(value))
+}

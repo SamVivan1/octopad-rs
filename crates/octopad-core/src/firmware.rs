@@ -337,8 +337,18 @@ mod tests {
         assert!(lines.contains(&"ACT2:0,0,0,0,0,0,0,".to_string()));
         // B2 single = open terminal -> Windows terminal HID action.
         assert!(lines.contains(&format!("ACT2:0,0,1,0,{ACTION_TERMINAL_WIN},0,0,")));
-        // B8 hold = ctrl+alt+shift+J (modifier bits 7, HID code 13)
-        assert!(lines.contains(&format!("ACT2:0,0,7,2,{ACTION_SHORTCUT},7,13,")));
+        // B8 single = ctrl+alt+shift+8 (modifier bits 7, HID code 37).
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with(&format!("ACT2:0,0,7,0,{ACTION_SHORTCUT},7,")))
+        );
+        // B8 hold = switch to the next host (B1 hold stays the firmware's own).
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with(&format!("ACT2:0,0,7,2,{ACTION_HOST_SWITCH},")))
+        );
     }
 
     #[test]

@@ -15,8 +15,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme as _, IconName, TitleBar, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::{
     Command, Core, CoreOptions, Direction, Event, Level, Snapshot, ThemePref, Trigger, Update,
@@ -573,37 +572,89 @@ impl OctoPadApp {
         cx.notify();
     }
 
-    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
-        TitleBar::new().child(
-            h_flex()
-                .w_full()
-                .h(px(54.))
-                .px_3()
-                .gap_3()
-                .items_center()
-                .child(self.menu_button(cx))
-                .child(self.file_menu_button(cx))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(img(self.logo.clone()).size(px(24.)))
-                        .child(div().text_base().text_color(p.text()).child("OctoPad"))
-                        .child(
-                            div().text_xs().text_color(p.muted()).child(
-                                self.snapshot
-                                    .config
-                                    .mode(self.snapshot.mode_index as usize)
-                                    .map(|mode| mode.name.clone())
-                                    .unwrap_or_default(),
-                            ),
+        h_flex()
+            .id("titlebar")
+            .w_full()
+            .h(px(60.))
+            .flex_none()
+            .px_4()
+            .gap_3()
+            .items_center()
+            .bg(p.bg())
+            .border_b_1()
+            .border_color(p.border())
+            .window_control_area(WindowControlArea::Drag)
+            .child(self.menu_button(cx))
+            .child(self.file_menu_button(cx))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(img(self.logo.clone()).size(px(26.)))
+                    .child(div().text_base().text_color(p.text()).child("OctoPad"))
+                    .child(
+                        div().text_xs().text_color(p.muted()).child(
+                            self.snapshot
+                                .config
+                                .mode(self.snapshot.mode_index as usize)
+                                .map(|mode| mode.name.clone())
+                                .unwrap_or_default(),
                         ),
+                    ),
+            )
+            .child(div().flex_1())
+            .child(self.pills(cx))
+            .child(self.save_button(cx))
+            .child(self.window_lights(window))
+    }
+
+    /// Minimize, maximize and close as round lights like macOS, kept in the
+    /// Windows order (minimize, maximize, close from left to right).
+    fn window_lights(&self, window: &Window) -> impl IntoElement {
+        let maximized = window.is_maximized();
+        let light = |id: &'static str, colour: u32, glyph: &'static str, run: fn(&mut Window)| {
+            div()
+                .id(id)
+                .group(id)
+                .occlude()
+                .size(px(14.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(rgb(colour))
+                .border_1()
+                .border_color(hsla(0., 0., 0., 0.25))
+                .hover(|style| style.opacity(0.85))
+                .on_click(move |_, window, _| run(window))
+                .child(
+                    div()
+                        .text_color(rgb(0x3b2a00))
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::BOLD)
+                        .invisible()
+                        .group_hover(id, |style| style.visible())
+                        .child(glyph),
                 )
-                .child(div().flex_1())
-                .child(self.pills(cx))
-                .child(self.save_button(cx)),
-        )
+        };
+        h_flex()
+            .gap_2()
+            .ml_2()
+            .child(light("light-min", 0xfebc2e, "–", |window| {
+                window.minimize_window()
+            }))
+            .child(light(
+                "light-max",
+                0x28c840,
+                if maximized { "❐" } else { "+" },
+                |window| window.zoom_window(),
+            ))
+            .child(light("light-close", 0xff5f57, "×", |window| {
+                window.remove_window()
+            }))
     }
 
     fn menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -785,21 +836,27 @@ pub(crate) trait WhenExt: Sized {
 
 impl<T: Sized> WhenExt for T {}
 
-/// A status pill. The colour names the state (it is one of the palette's
-/// roles), and the kit's tag draws it.
+/// A status pill: a tinted chip with a dot, so the text keeps its contrast on
+/// any surface (a solid green fill made the light text unreadable).
 pub(crate) fn pill(p: &Palette, colour: u32, label: &str) -> impl IntoElement {
-    let tag = if colour == p.ok {
-        Tag::success()
-    } else if colour == p.warn {
-        Tag::warning()
-    } else if colour == p.err {
-        Tag::danger()
-    } else if colour == p.accent {
-        Tag::info()
-    } else {
-        Tag::secondary()
-    };
-    tag.rounded_full().child(label.to_string())
+    let tint: Hsla = rgb(colour).into();
+    h_flex()
+        .gap_1()
+        .items_center()
+        .px_2()
+        .py_1()
+        .rounded_full()
+        .border_1()
+        .border_color(Hsla { a: 0.45, ..tint })
+        .bg(Hsla { a: 0.14, ..tint })
+        .text_xs()
+        .text_color(if colour == p.muted {
+            p.muted()
+        } else {
+            rgb(colour)
+        })
+        .child(div().size(px(6.)).rounded_full().bg(tint))
+        .child(label.to_string())
 }
 
 pub(crate) fn title_case(text: &str) -> String {
@@ -824,7 +881,7 @@ impl Render for OctoPadApp {
                     app.send(Command::Save);
                 }
             }))
-            .child(self.title_bar(cx))
+            .child(self.title_bar(window, cx))
             .child(
                 h_flex().flex_1().min_h_0().child(self.sidebar(cx)).child(
                     v_flex().flex_1().min_w_0().h_full().child(

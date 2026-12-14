@@ -30,6 +30,8 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
             action,
         } => {
             if let Some(button) = state.button_mut() {
+                // A key the user never named follows what it does.
+                let automatic = button.label_is_automatic();
                 let mut actions = button.actions(trigger);
                 if index < actions.len() {
                     actions[index] = action;
@@ -37,6 +39,10 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
                     actions.push(action);
                 }
                 *button.slot_mut(trigger) = TriggerSlot::from_actions(actions);
+                if automatic && let Some(label) = button.first_action().and_then(|a| a.auto_label())
+                {
+                    button.label = label;
+                }
             }
             state.refresh_dirty();
         }

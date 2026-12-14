@@ -162,7 +162,7 @@ const LIGHT: Scheme = Scheme {
 
 fn paint(theme: &mut Theme, dark: bool) {
     let s = if dark { &DARK } else { &LIGHT };
-    let lift = if dark { 0.04 } else { -0.03 };
+    let lift = if dark { 0.09 } else { -0.07 };
     let (bg, surface, sunken, border) = (hex(s.bg), hex(s.surface), hex(s.sunken), hex(s.border));
     let (text, muted, accent, accent_fg) =
         (hex(s.text), hex(s.muted), hex(s.accent), hex(s.accent_fg));
@@ -175,7 +175,8 @@ fn paint(theme: &mut Theme, dark: bool) {
     theme.muted = sunken;
     theme.muted_foreground = muted;
     theme.border = border;
-    theme.input = border;
+    // Outlines must read as controls, so they are stronger than card edges.
+    theme.input = if dark { hex(0x434a5a) } else { hex(0xaab1bf) };
     theme.ring = accent;
     theme.caret = accent;
     theme.link = accent;

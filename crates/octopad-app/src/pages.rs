@@ -6,6 +6,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::TabBar;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::{
@@ -49,57 +50,7 @@ fn action_colour(p: &Palette, trigger: Trigger) -> u32 {
 
 /// A one-line description of what an action does, for the cards and rows.
 pub(crate) fn action_summary(action: &Action) -> String {
-    match action.kind.as_str() {
-        "none" | "" => "Nothing".into(),
-        "shortcut" => {
-            let mut parts = action.strings_field("modifiers");
-            parts.push(action.str_field("key").to_string());
-            parts
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .map(|part| title_case(&part))
-                .collect::<Vec<_>>()
-                .join(" + ")
-        }
-        "text" => format!("“{}”", action.str_field("text")),
-        "media" => action.str_field("mediaKey").replace('_', " "),
-        "audio_output" => format!("{} sinks", action.array_field("sinks").len()),
-        "launch_app" => {
-            let name = action.str_field("appName");
-            if name.is_empty() {
-                "Pick an app".into()
-            } else {
-                name.into()
-            }
-        }
-        "system_action" => {
-            let name = action.str_field("presetName");
-            if name.is_empty() {
-                action.str_field("presetId").into()
-            } else {
-                name.into()
-            }
-        }
-        "bash_script" => action.str_field("script").chars().take(32).collect(),
-        "home_assistant" => {
-            let name = action.str_field("friendlyName");
-            if name.is_empty() {
-                let entity = action.str_field("entityId");
-                if entity.is_empty() {
-                    "Pick an entity".into()
-                } else {
-                    entity.into()
-                }
-            } else {
-                name.into()
-            }
-        }
-        "ha_webhook" => action.str_field("url").to_string(),
-        "delay" => format!("{} s", action.f64_field("seconds").unwrap_or(0.0)),
-        "mode_toggle" => "Switch Desktop / HA".into(),
-        "host_switch" => format!("Host: {}", action.str_field("host")),
-        other => Action::label_for_kind(other).to_string(),
-    }
+    action.summary()
 }
 
 impl OctoPadApp {
@@ -183,6 +134,8 @@ impl OctoPadApp {
         v_flex()
             .gap_4()
             .p_5()
+            .w_full()
+            .max_w(px(820.))
             .rounded(px(26.))
             .bg(rgb(0x0b0b0f))
             .border_2()
@@ -197,7 +150,7 @@ impl OctoPadApp {
                 }),
             )
             .children((0..2).map(|row| {
-                h_flex().gap_4().children((0..4).map(|column| {
+                h_flex().w_full().gap_4().children((0..4).map(|column| {
                     let index = row * 4 + column;
                     self.key_card(index, cx).into_any_element()
                 }))
@@ -215,6 +168,8 @@ impl OctoPadApp {
             .unwrap_or_default();
         let triggers = [Trigger::Single, Trigger::Double, Trigger::Hold];
 
+        let summary = action_summary(&button.first_action().unwrap_or_else(Action::none));
+        let tip = format!("{}\n{}", button.label, summary);
         let edge = |lift: f32| BoxShadow {
             color: rgb(0x8c8c99).into(),
             offset: point(px(0.), px(lift)),
@@ -253,9 +208,10 @@ impl OctoPadApp {
         v_flex()
             .id(("key", index))
             .relative()
-            .flex_none()
-            .w(px(150.))
+            .flex_1()
+            .min_w(px(84.))
             .h(px(112.))
+            .overflow_hidden()
             .p_3()
             .gap_1()
             .rounded_xl()
@@ -268,6 +224,7 @@ impl OctoPadApp {
             .border_color(rgb(0xffffff))
             .shadow(resting)
             .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             // The cap travels down when pressed.
             .active(|style| style.top(px(4.)).shadow(vec![edge(1.)]))
             .on_click(cx.listener(move |app, _, _, cx| {
@@ -311,15 +268,15 @@ impl OctoPadApp {
                 div()
                     .text_sm()
                     .text_color(rgb(0x1f2027))
+                    .line_clamp(2)
                     .child(button.label.clone()),
             )
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x6a6f7d))
-                    .child(action_summary(
-                        &button.first_action().unwrap_or_else(Action::none),
-                    )),
+                    .text_color(rgb(0x555a68))
+                    .line_clamp(2)
+                    .child(summary.clone()),
             )
     }
 
@@ -329,7 +286,8 @@ impl OctoPadApp {
         // The header stays; the trigger tabs and the action rows scroll, so a
         // button with many actions is still reachable.
         v_flex()
-            .w(px(340.))
+            .w(px(380.))
+            .flex_none()
             .h_full()
             .bg(p.panel())
             .border_l_1()
@@ -464,45 +422,63 @@ impl OctoPadApp {
             .bg(p.card())
             .border_1()
             .border_color(p.border())
-            .child(div().w(px(3.)).h_full().rounded_full().bg(p.color(colour)))
+            .child(
+                div()
+                    .w(px(3.))
+                    .flex_none()
+                    .h_full()
+                    .rounded_full()
+                    .bg(p.color(colour)),
+            )
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(self.kind_picker(trigger, index, &action.kind, kind_label, cx))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(div().flex_1().min_w_0().child(self.kind_picker(
+                                trigger,
+                                index,
+                                &action.kind,
+                                kind_label,
+                                cx,
+                            )))
+                            .child(self.row_button(
+                                format!("up-{}-{index}", trigger.as_str()),
+                                "↑",
+                                index > 0,
+                                Command::MoveAction {
+                                    trigger,
+                                    index,
+                                    delta: -1,
+                                },
+                                cx,
+                            ))
+                            .child(self.row_button(
+                                format!("down-{}-{index}", trigger.as_str()),
+                                "↓",
+                                index + 1 < count,
+                                Command::MoveAction {
+                                    trigger,
+                                    index,
+                                    delta: 1,
+                                },
+                                cx,
+                            ))
+                            .child(self.row_button(
+                                format!("del-{}-{index}", trigger.as_str()),
+                                "✕",
+                                true,
+                                Command::RemoveAction { trigger, index },
+                                cx,
+                            )),
+                    )
                     .child(muted_text(&p, summary))
                     .child(self.action_form(trigger, index, action, window, cx)),
             )
-            .child(self.row_button(
-                format!("up-{}-{index}", trigger.as_str()),
-                "↑",
-                index > 0,
-                Command::MoveAction {
-                    trigger,
-                    index,
-                    delta: -1,
-                },
-                cx,
-            ))
-            .child(self.row_button(
-                format!("down-{}-{index}", trigger.as_str()),
-                "↓",
-                index + 1 < count,
-                Command::MoveAction {
-                    trigger,
-                    index,
-                    delta: 1,
-                },
-                cx,
-            ))
-            .child(self.row_button(
-                format!("del-{}-{index}", trigger.as_str()),
-                "✕",
-                true,
-                Command::RemoveAction { trigger, index },
-                cx,
-            ))
     }
     fn kind_picker(
         &self,

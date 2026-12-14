@@ -6,7 +6,8 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::config::{MEDIA_KEYS, SYSTEM_ACTION_PRESETS};
 use octopad_core::snapshot::{AppEntry, HaEntity};
@@ -61,6 +62,48 @@ pub(crate) fn filter_entities<'a>(
 
 /// How many matches the picker shows at once.
 const PICKER_ROWS: usize = 8;
+
+/// One row of a picker list. Long names wrap instead of being cut off, and a
+/// tooltip repeats the full text, because the tail is often what matters.
+fn pick_row(
+    id: String,
+    title: String,
+    sub: Option<String>,
+    chosen: bool,
+    p: &Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let accent: Hsla = p.accent().into();
+    let full = match &sub {
+        Some(sub) => format!("{title}\n{sub}"),
+        None => title.clone(),
+    };
+    let row = v_flex()
+        .id(SharedString::from(id))
+        .w_full()
+        .px_2()
+        .py_1()
+        .gap_0p5()
+        .rounded_md()
+        .cursor_pointer()
+        .border_1()
+        .border_color(if chosen { accent } else { hsla(0., 0., 0., 0.) })
+        .bg(if chosen {
+            Hsla { a: 0.18, ..accent }
+        } else {
+            hsla(0., 0., 0., 0.)
+        })
+        .hover(|style| style.bg(p.border()))
+        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+        .on_click(on_click)
+        .child(div().text_sm().text_color(p.text()).child(title));
+    match sub {
+        Some(sub) => row
+            .child(div().text_xs().text_color(p.muted()).child(sub))
+            .into_any_element(),
+        None => row.into_any_element(),
+    }
+}
 
 /// The services to offer: those of the chosen entity, else of its domain.
 fn services_for(entities: &[HaEntity], entity_id: &str, domain: &str) -> Vec<String> {
@@ -214,14 +257,13 @@ impl OctoPadApp {
             .map(|entity| {
                 let chosen = entity.entity_id == entity_id;
                 let picked = entity.clone();
-                Button::new(id(&format!("entity-{}", entity.entity_id)))
-                    .ghost()
-                    .small()
-                    .w_full()
-                    .justify_start()
-                    .selected(chosen)
-                    .label(format!("[{}]  {}", entity.domain, entity.friendly_name))
-                    .on_click(cx.listener(move |app, _, _, cx| {
+                pick_row(
+                    id(&format!("entity-{}", entity.entity_id)),
+                    entity.friendly_name.clone(),
+                    Some(format!("{} · {}", entity.domain, entity.entity_id)),
+                    chosen,
+                    &p,
+                    cx.listener(move |app, _, _, cx| {
                         let picked = picked.clone();
                         app.edit_action(trigger, index, |action| {
                             action
@@ -237,8 +279,8 @@ impl OctoPadApp {
                             true
                         });
                         cx.notify();
-                    }))
-                    .into_any_element()
+                    }),
+                )
             })
             .collect::<Vec<_>>();
         let mut domains: Vec<&str> = ha.entities.iter().map(|e| e.domain.as_str()).collect();
@@ -503,14 +545,13 @@ impl OctoPadApp {
                     .map(|app| {
                         let (path, name) = (app.id.clone(), app.name.clone());
                         let chosen = action.str_field("desktopId") == path;
-                        Button::new(id(&format!("app-{path}")))
-                            .ghost()
-                            .small()
-                            .w_full()
-                            .justify_start()
-                            .selected(chosen)
-                            .label(app.name.clone())
-                            .on_click(cx.listener(move |app, _, _, cx| {
+                        pick_row(
+                            id(&format!("app-{path}")),
+                            app.name.clone(),
+                            None,
+                            chosen,
+                            &p,
+                            cx.listener(move |app, _, _, cx| {
                                 let (path, name) = (path.clone(), name.clone());
                                 app.edit_action(trigger, index, |action| {
                                     action.fields.insert("desktopId".into(), json!(path));
@@ -518,8 +559,8 @@ impl OctoPadApp {
                                     true
                                 });
                                 cx.notify();
-                            }))
-                            .into_any_element()
+                            }),
+                        )
                     })
                     .collect::<Vec<_>>();
                 let summary = if total > PICKER_ROWS {

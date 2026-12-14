@@ -461,6 +461,108 @@ pub fn default_action(kind: &str) -> Action {
     }
 }
 
+fn title_case(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+impl Action {
+    /// A one-line description of what the action does, for key cards and rows.
+    /// Typed text is never shown: it is often a password.
+    pub fn summary(&self) -> String {
+        match self.kind.as_str() {
+            "none" | "" => "Nothing".into(),
+            "shortcut" => {
+                let mut parts = self.strings_field("modifiers");
+                parts.push(self.str_field("key").to_string());
+                parts
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .map(|part| title_case(&part))
+                    .collect::<Vec<_>>()
+                    .join(" + ")
+            }
+            "text" => format!(
+                "Types {} characters",
+                self.str_field("text").chars().count()
+            ),
+            "media" => self.str_field("mediaKey").replace('_', " "),
+            "audio_output" => format!("{} sinks", self.array_field("sinks").len()),
+            "launch_app" => match self.str_field("appName") {
+                "" => "Pick an app".into(),
+                name => name.into(),
+            },
+            "system_action" => match self.str_field("presetName") {
+                "" => self.str_field("presetId").into(),
+                name => name.into(),
+            },
+            "bash_script" => self.str_field("script").chars().take(32).collect(),
+            "home_assistant" => {
+                match (self.str_field("friendlyName"), self.str_field("entityId")) {
+                    ("", "") => "Pick an entity".into(),
+                    ("", entity) => entity.into(),
+                    (name, _) => name.into(),
+                }
+            }
+            "ha_webhook" => self.str_field("url").to_string(),
+            "delay" => format!("{} s", self.f64_field("seconds").unwrap_or(0.0)),
+            "mode_toggle" => "Switch Desktop / HA".into(),
+            "host_switch" => format!("Host: {}", self.str_field("host")),
+            other => Action::label_for_kind(other).to_string(),
+        }
+    }
+
+    /// The name a key gets from this action while the user has not named it.
+    pub fn auto_label(&self) -> Option<String> {
+        let label = match self.kind.as_str() {
+            "none" | "" => return None,
+            "text" => "Type Text".to_string(),
+            "mode_toggle" => "Toggle Mode".to_string(),
+            "host_switch" => "Switch Host".to_string(),
+            "delay" => "Delay".to_string(),
+            "bash_script" => "Run Script".to_string(),
+            "ha_webhook" => "HA Webhook".to_string(),
+            "audio_output" => "Switch Audio".to_string(),
+            "launch_app" => match self.str_field("appName") {
+                "" => "Launch App".to_string(),
+                name => name.to_string(),
+            },
+            "system_action" => match self.str_field("presetName") {
+                "" => Action::label_for_kind("system_action").to_string(),
+                name => name.to_string(),
+            },
+            "home_assistant" => {
+                match (self.str_field("friendlyName"), self.str_field("entityId")) {
+                    ("", "") => "Home Assistant".to_string(),
+                    ("", entity) => entity.to_string(),
+                    (name, _) => name.to_string(),
+                }
+            }
+            _ => self.summary(),
+        };
+        Some(label)
+    }
+}
+
+impl Button {
+    /// True while the label is still one the app chose: empty, a factory name,
+    /// "Button N", or what the key's current action would be called.
+    pub fn label_is_automatic(&self) -> bool {
+        let label = self.label.trim();
+        label.is_empty()
+            || DEFAULT_LABELS.contains(&label)
+            || ha_key_labels().iter().any(|name| name == label)
+            || label == format!("Button {}", self.index + 1)
+            || self
+                .first_action()
+                .and_then(|action| action.auto_label())
+                .is_some_and(|auto| auto == label)
+    }
+}
+
 pub const DEFAULT_LABELS: [&str; 8] = [
     "Mode / Passcode",
     "Terminal",
@@ -549,7 +651,7 @@ pub fn default_value() -> Value {
             DEFAULT_LABELS[7],
             json!({"type": "shortcut", "modifiers": ["ctrl", "alt", "shift"], "key": "8"}),
             json!({"type": "shortcut", "modifiers": ["ctrl", "alt", "shift"], "key": "U"}),
-            json!({"type": "shortcut", "modifiers": ["ctrl", "alt", "shift"], "key": "J"}),
+            json!({"type": "host_switch", "host": "next"}),
         ),
     ];
 
