@@ -8,7 +8,9 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::{Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
-use octopad_core::{Action, Command, Direction, InputLinkPolicy, Level, TimingField, Trigger};
+use octopad_core::{
+    Action, Command, Direction, InputLinkPolicy, Level, ThemePref, TimingField, Trigger,
+};
 
 use crate::app::{OctoPadApp, WhenExt, pill, title_case};
 use crate::theme::Palette;
@@ -27,7 +29,8 @@ fn card(p: &Palette) -> Div {
         .bg(p.card())
         .border_1()
         .border_color(p.border())
-        .rounded_lg()
+        .rounded_xl()
+        .shadow(p.raised(5.))
         .p_4()
         .gap_3()
 }
@@ -173,17 +176,28 @@ impl OctoPadApp {
             ))
     }
 
+    /// Hardware Mirror: the keys sit in a black chassis like the real pad.
     fn key_grid(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
+        let live = self.snapshot.serial.connected || self.snapshot.ble.connected;
         v_flex()
-            .gap_3()
-            .p_4()
-            .rounded_lg()
-            .bg(p.panel())
-            .border_1()
-            .border_color(p.border())
+            .gap_4()
+            .p_5()
+            .rounded(px(26.))
+            .bg(rgb(0x0b0b0f))
+            .border_2()
+            .border_color(rgb(0x1f2027))
+            .shadow(p.raised(10.))
+            .child(
+                // The status bar on the pad's top edge.
+                div().h(px(8.)).rounded_full().mx_2().bg(if live {
+                    p.color(p.ok)
+                } else {
+                    rgb(0x34353d)
+                }),
+            )
             .children((0..2).map(|row| {
-                h_flex().gap_3().children((0..4).map(|column| {
+                h_flex().gap_4().children((0..4).map(|column| {
                     let index = row * 4 + column;
                     self.key_card(index, cx).into_any_element()
                 }))
@@ -201,22 +215,61 @@ impl OctoPadApp {
             .unwrap_or_default();
         let triggers = [Trigger::Single, Trigger::Double, Trigger::Hold];
 
+        let edge = |lift: f32| BoxShadow {
+            color: rgb(0x8c8c99).into(),
+            offset: point(px(0.), px(lift)),
+            blur_radius: px(0.),
+            spread_radius: px(0.),
+            inset: false,
+        };
+        let mut resting = vec![
+            edge(5.),
+            BoxShadow {
+                color: hsla(0., 0., 0., 0.55),
+                offset: point(px(0.), px(10.)),
+                blur_radius: px(14.),
+                spread_radius: px(0.),
+                inset: false,
+            },
+        ];
+        if selected {
+            let accent: Hsla = p.accent().into();
+            resting.push(BoxShadow {
+                color: accent,
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(3.),
+                inset: false,
+            });
+            resting.push(BoxShadow {
+                color: Hsla { a: 0.5, ..accent },
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(26.),
+                spread_radius: px(2.),
+                inset: false,
+            });
+        }
+
         v_flex()
             .id(("key", index))
-            .w(px(158.))
-            .h(px(120.))
+            .relative()
+            .flex_none()
+            .w(px(150.))
+            .h(px(112.))
             .p_3()
-            .gap_2()
-            .rounded_lg()
-            .bg(if selected {
-                p.color(p.card_active)
-            } else {
-                p.card()
-            })
-            .border_2()
-            .border_color(if selected { p.accent() } else { p.border() })
+            .gap_1()
+            .rounded_xl()
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(rgb(0xfbfbfd), 0.),
+                linear_color_stop(rgb(0xd9d9e1), 1.),
+            ))
+            .border_1()
+            .border_color(rgb(0xffffff))
+            .shadow(resting)
             .cursor_pointer()
-            .hover(|style| style.border_color(p.accent()))
+            // The cap travels down when pressed.
+            .active(|style| style.top(px(4.)).shadow(vec![edge(1.)]))
             .on_click(cx.listener(move |app, _, _, cx| {
                 app.send(Command::SelectButton { index: index as u8 });
                 cx.notify();
@@ -230,8 +283,8 @@ impl OctoPadApp {
                             .w(px(24.))
                             .h(px(24.))
                             .rounded_full()
-                            .bg(p.accent())
-                            .text_color(p.color(p.accent_fg))
+                            .bg(rgb(0x2a2b33))
+                            .text_color(rgb(0xffffff))
                             .text_xs()
                             .flex()
                             .items_center()
@@ -250,20 +303,24 @@ impl OctoPadApp {
                             .bg(p.color(if bound {
                                 action_colour(&p, *trigger)
                             } else {
-                                p.border
+                                0xbcbdc7
                             }))
                     }))),
             )
             .child(
                 div()
                     .text_sm()
-                    .text_color(p.text())
+                    .text_color(rgb(0x1f2027))
                     .child(button.label.clone()),
             )
-            .child(muted_text(
-                &p,
-                action_summary(&button.first_action().unwrap_or_else(Action::none)),
-            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0x6a6f7d))
+                    .child(action_summary(
+                        &button.first_action().unwrap_or_else(Action::none),
+                    )),
+            )
     }
 
     fn inspector(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -940,6 +997,15 @@ impl OctoPadApp {
             .child(div().text_lg().text_color(p.text()).child("Settings"))
             .child(
                 card(&p)
+                    .child(div().text_sm().child("Appearance"))
+                    .child(muted_text(
+                        &p,
+                        "Dark is the default; System follows the Windows setting.",
+                    ))
+                    .child(self.theme_segment(cx)),
+            )
+            .child(
+                card(&p)
                     .child(div().text_sm().child("Timings"))
                     .child(muted_text(
                         &p,
@@ -1268,6 +1334,26 @@ impl OctoPadApp {
                 },
                 cx,
             ))
+    }
+
+    fn theme_segment(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        const CHOICES: [ThemePref; 3] = [ThemePref::Dark, ThemePref::Light, ThemePref::System];
+        TabBar::new("theme")
+            .segmented()
+            .small()
+            .selected_index(
+                CHOICES
+                    .iter()
+                    .position(|choice| *choice == self.snapshot.theme)
+                    .unwrap_or(2),
+            )
+            .on_click(cx.listener(|app, index: &usize, _, cx| {
+                let theme = CHOICES[*index];
+                app.send(Command::SetTheme { theme });
+                crate::theme::apply(theme, cx);
+                cx.notify();
+            }))
+            .children(CHOICES.map(|choice| title_case(choice.as_str())))
     }
 
     fn link_segment(&self, cx: &mut Context<Self>) -> impl IntoElement {

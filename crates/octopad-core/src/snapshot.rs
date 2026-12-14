@@ -10,6 +10,36 @@ use crate::actions::AudioOutput;
 use crate::config::{Button, Config};
 use crate::link::LinkStatus;
 
+/// How the window picks light or dark. A preference only: the colours belong
+/// to the window, the core just remembers the choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePref {
+    Dark,
+    Light,
+    /// Follow the operating system.
+    #[default]
+    System,
+}
+
+impl ThemePref {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+            Self::System => "system",
+        }
+    }
+
+    pub fn parse(text: &str) -> Self {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "dark" => Self::Dark,
+            "light" => Self::Light,
+            _ => Self::System,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransportState {
@@ -130,6 +160,7 @@ pub struct Snapshot {
     pub audio_outputs: Vec<AudioOutput>,
     pub ha: HaState,
     pub updates: UpdateState,
+    pub theme: ThemePref,
 }
 
 impl Default for Snapshot {
@@ -159,6 +190,7 @@ impl Default for Snapshot {
             audio_outputs: Vec::new(),
             ha: HaState::default(),
             updates: UpdateState::default(),
+            theme: ThemePref::default(),
         }
     }
 }

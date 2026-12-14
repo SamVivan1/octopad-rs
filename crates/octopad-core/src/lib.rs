@@ -47,7 +47,7 @@ pub use error::{CoreError, Problem};
 pub use event::{Direction, Event, Level};
 pub use link::{LinkManager, LinkStatus};
 pub use protocol::{ButtonEvent, Hello, TransportLink};
-pub use snapshot::Snapshot;
+pub use snapshot::{Snapshot, ThemePref};
 pub use storage::CorePaths;
 
 /// The core API version, for an interface that needs to negotiate.

@@ -139,3 +139,19 @@ fn changing_the_input_link_policy_tells_the_pad() {
     });
     assert_eq!(wire.lock().unwrap()[before..], ["LINK:BLE"]);
 }
+
+#[test]
+fn the_theme_choice_is_remembered() {
+    use crate::snapshot::ThemePref;
+    let (mut state, _wire) = connected_state();
+    assert_eq!(state.snapshot().theme, ThemePref::System);
+    state.apply(Command::SetTheme {
+        theme: ThemePref::Dark,
+    });
+    assert_eq!(state.snapshot().theme, ThemePref::Dark);
+    assert_eq!(
+        crate::storage::load_theme(&state.paths),
+        ThemePref::Dark,
+        "the choice must survive a restart"
+    );
+}

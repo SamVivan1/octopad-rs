@@ -56,6 +56,7 @@ pub(super) struct AppState {
     pub(super) sync: Option<ActionSync>,
     pub(super) ble_io: Option<BleHandle>,
     pub(super) ble_initial: Arc<Mutex<Vec<String>>>,
+    pub(super) theme: crate::snapshot::ThemePref,
     /// Where a press's action list goes; the runner thread executes it.
     pub(super) jobs: Option<Sender<Job>>,
     /// Jobs decided during this step; sent only after the step's events are
@@ -129,6 +130,7 @@ impl AppState {
             app_version.clone(),
         );
 
+        let theme = storage::load_theme(&paths);
         Self {
             paths,
             app_version,
@@ -150,6 +152,7 @@ impl AppState {
             sync: None,
             ble_io: None,
             ble_initial: Arc::new(Mutex::new(Vec::new())),
+            theme,
             jobs: None,
             pending_jobs: Vec::new(),
             audio_outputs: Vec::new(),
@@ -216,7 +219,11 @@ impl AppState {
 
     /// What the pad hears right after a Bluetooth connection.
     pub(super) fn refresh_ble_initial(&self) {
-        let lines = vec![crate::protocol::timing_command(&self.config), "INFO".into()];
+        let lines = vec![
+            crate::protocol::timing_command(&self.config),
+            crate::protocol::link_command(self.links.policy()).into(),
+            "INFO".into(),
+        ];
         if let Ok(mut guard) = self.ble_initial.lock() {
             *guard = lines;
         }
@@ -261,6 +268,7 @@ impl AppState {
             audio_outputs: self.audio_outputs.clone(),
             ha: self.ha_rt.state().clone(),
             updates: self.update_rt.state(),
+            theme: self.theme,
         }
     }
 
@@ -320,7 +328,8 @@ impl AppState {
             | Command::ImportProfileFile { .. }
             | Command::ExportProfileFile { .. }
             | Command::ExportProfile
-            | Command::SetInputLink { .. } => handlers::config::handle(self, command),
+            | Command::SetInputLink { .. }
+            | Command::SetTheme { .. } => handlers::config::handle(self, command),
             Command::ApplyBuiltInPreset { .. }
             | Command::SavePreset { .. }
             | Command::ApplyUserPreset { .. }

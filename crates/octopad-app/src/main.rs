@@ -26,9 +26,14 @@ fn main() {
         )
         .init();
 
-    // A second launch wakes the first and ends here.
-    let shell::single::Role::First { guard, wake } = shell::single::acquire(shell::single::NAME)
-    else {
+    // A second launch wakes the first and ends here. OCTOPAD_INSTANCE lets a
+    // development build run beside the installed app.
+    let instance = format!(
+        "{}{}",
+        shell::single::NAME,
+        std::env::var("OCTOPAD_INSTANCE").unwrap_or_default()
+    );
+    let shell::single::Role::First { guard, wake } = shell::single::acquire(&instance) else {
         return;
     };
 

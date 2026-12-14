@@ -52,9 +52,37 @@ impl CorePaths {
         self.data_dir.join("ha_entities_cache.json")
     }
 
+    /// Window preferences that are not part of the shared configuration.
+    pub fn ui_file(&self) -> PathBuf {
+        self.data_dir.join("ui.json")
+    }
+
     pub fn update_state_file(&self) -> PathBuf {
         self.data_dir.join("update.json")
     }
+}
+
+/// The saved light/dark choice; anything unreadable means "follow the system".
+pub fn load_theme(paths: &CorePaths) -> crate::snapshot::ThemePref {
+    std::fs::read_to_string(paths.ui_file())
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| {
+            value
+                .get("theme")?
+                .as_str()
+                .map(crate::snapshot::ThemePref::parse)
+        })
+        .unwrap_or_default()
+}
+
+pub fn save_theme(paths: &CorePaths, theme: crate::snapshot::ThemePref) -> Result<(), CoreError> {
+    let text = serde_json::json!({ "theme": theme.as_str() }).to_string();
+    let _ = std::fs::create_dir_all(&paths.data_dir);
+    std::fs::write(paths.ui_file(), text).map_err(|error| CoreError::Io {
+        path: paths.ui_file(),
+        source: error,
+    })
 }
 
 /// Read the configuration, applying the defaults for anything missing.

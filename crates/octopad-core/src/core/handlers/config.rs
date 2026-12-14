@@ -161,7 +161,14 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
                 events.push(Event::failed(error.to_string()));
             }
             state.refresh_dirty();
+            state.refresh_ble_initial();
             events.extend(state.send_line(crate::protocol::link_command(policy)).ok());
+        }
+        Command::SetTheme { theme } => {
+            state.theme = theme;
+            if let Err(error) = storage::save_theme(&state.paths, theme) {
+                events.push(Event::failed(error.to_string()));
+            }
         }
         _ => unreachable!("apply() routes only this group here"),
     }

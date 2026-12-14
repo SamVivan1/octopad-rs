@@ -5,20 +5,21 @@
 //! from it. The pad only needs a handful of semantic roles for its own cards
 //! and key tiles, so they are read from that same theme instead of a second,
 //! hand-picked set; the app and the kit can then never disagree.
-use gpui_kit::component::Theme;
-use gpui_kit::{Hsla, Rgba, rgb};
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::{App, BoxShadow, Hsla, Rgba, hsla, point, px, rgb};
+use octopad_core::ThemePref;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
+    /// Dark surfaces; the neumorphic shadows flip with it.
+    pub dark: bool,
     pub bg: u32,
     pub panel: u32,
     pub card: u32,
-    pub card_active: u32,
     pub border: u32,
     pub text: u32,
     pub muted: u32,
     pub accent: u32,
-    pub accent_fg: u32,
     pub ok: u32,
     pub warn: u32,
     pub err: u32,
@@ -54,6 +55,171 @@ impl Palette {
     pub fn accent(&self) -> Rgba {
         rgb(self.accent)
     }
+
+    /// Soft Neo: a surface that stands out of the background. Two shadows,
+    /// one lit from the top left and one cast to the bottom right.
+    pub fn raised(&self, size: f32) -> Vec<BoxShadow> {
+        let (cast, lit) = if self.dark {
+            (hsla(0., 0., 0., 0.55), hsla(0., 0., 1., 0.045))
+        } else {
+            (hsla(0.6, 0.16, 0.62, 0.55), hsla(0., 0., 1., 0.9))
+        };
+        vec![
+            BoxShadow {
+                color: cast,
+                offset: point(px(size * 0.5), px(size * 0.5)),
+                blur_radius: px(size * 1.2),
+                spread_radius: px(0.),
+                inset: false,
+            },
+            BoxShadow {
+                color: lit,
+                offset: point(px(-size * 0.4), px(-size * 0.4)),
+                blur_radius: px(size),
+                spread_radius: px(0.),
+                inset: false,
+            },
+        ]
+    }
+}
+
+fn hex(value: u32) -> Hsla {
+    rgb(value).into()
+}
+
+fn shade(colour: Hsla, by: f32) -> Hsla {
+    Hsla {
+        l: (colour.l + by).clamp(0., 1.),
+        ..colour
+    }
+}
+
+/// Apply the saved choice: pick light or dark (the system's when asked to),
+/// load the kit theme for it and paint the Soft Neo palette over the top.
+pub fn apply(pref: ThemePref, cx: &mut App) {
+    let dark = match pref {
+        ThemePref::Dark => true,
+        ThemePref::Light => false,
+        ThemePref::System => ThemeMode::from(cx.window_appearance()).is_dark(),
+    };
+    Theme::change(
+        if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        None,
+        cx,
+    );
+    Theme::update(cx, |theme| paint(theme, dark));
+}
+
+/// One scheme's base colours.
+struct Scheme {
+    bg: u32,
+    surface: u32,
+    sunken: u32,
+    border: u32,
+    text: u32,
+    muted: u32,
+    accent: u32,
+    accent_fg: u32,
+    ok: u32,
+    warn: u32,
+    err: u32,
+    info: u32,
+}
+
+const DARK: Scheme = Scheme {
+    bg: 0x1b1d23,
+    surface: 0x22252c,
+    sunken: 0x15171b,
+    border: 0x2d313a,
+    text: 0xe8eaf0,
+    muted: 0x8a91a0,
+    accent: 0x8b7bff,
+    accent_fg: 0x120d2e,
+    ok: 0x4ade80,
+    warn: 0xfbbf24,
+    err: 0xf87171,
+    info: 0x60a5fa,
+};
+
+const LIGHT: Scheme = Scheme {
+    bg: 0xe6e9ef,
+    surface: 0xeceff4,
+    sunken: 0xdadee6,
+    border: 0xd0d5de,
+    text: 0x2b3140,
+    muted: 0x657086,
+    accent: 0x6c5ce7,
+    accent_fg: 0xffffff,
+    ok: 0x15803d,
+    warn: 0xb45309,
+    err: 0xdc2626,
+    info: 0x2563eb,
+};
+
+fn paint(theme: &mut Theme, dark: bool) {
+    let s = if dark { &DARK } else { &LIGHT };
+    let lift = if dark { 0.04 } else { -0.03 };
+    let (bg, surface, sunken, border) = (hex(s.bg), hex(s.surface), hex(s.sunken), hex(s.border));
+    let (text, muted, accent, accent_fg) =
+        (hex(s.text), hex(s.muted), hex(s.accent), hex(s.accent_fg));
+
+    theme.radius = px(12.);
+    theme.radius_lg = px(16.);
+
+    theme.background = bg;
+    theme.foreground = text;
+    theme.muted = sunken;
+    theme.muted_foreground = muted;
+    theme.border = border;
+    theme.input = border;
+    theme.ring = accent;
+    theme.caret = accent;
+    theme.link = accent;
+    theme.link_hover = shade(accent, 0.06);
+    theme.link_active = shade(accent, -0.06);
+    theme.selection = Hsla { a: 0.3, ..accent };
+
+    theme.popover = surface;
+    theme.popover_foreground = text;
+
+    theme.primary = accent;
+    theme.primary_hover = shade(accent, 0.06);
+    theme.primary_active = shade(accent, -0.06);
+    theme.primary_foreground = accent_fg;
+
+    theme.accent = shade(surface, lift);
+    theme.accent_foreground = text;
+    theme.secondary = surface;
+    theme.secondary_hover = shade(surface, lift);
+    theme.secondary_active = shade(surface, lift * 1.6);
+    theme.secondary_foreground = text;
+
+    theme.success = hex(s.ok);
+    theme.warning = hex(s.warn);
+    theme.danger = hex(s.err);
+    theme.info = hex(s.info);
+
+    theme.sidebar = bg;
+    theme.sidebar_foreground = text;
+    theme.sidebar_border = border;
+    theme.sidebar_accent = surface;
+    theme.sidebar_accent_foreground = text;
+    theme.sidebar_primary = accent;
+    theme.sidebar_primary_foreground = accent_fg;
+
+    theme.title_bar = bg;
+    theme.title_bar_border = border;
+
+    theme.tab_bar = sunken;
+    theme.tab_bar_segmented = sunken;
+    theme.tab = sunken;
+    theme.tab_active = surface;
+    theme.tab_active_foreground = text;
+    theme.tab_foreground = muted;
 }
 
 /// `Hsla` to the packed form the palette stores (alpha is dropped).
@@ -65,15 +231,14 @@ fn pack(colour: Hsla) -> u32 {
 
 pub fn palette(theme: &Theme) -> Palette {
     Palette {
+        dark: theme.is_dark(),
         bg: pack(theme.background),
         panel: pack(theme.sidebar),
         card: pack(theme.secondary),
-        card_active: pack(theme.accent),
         border: pack(theme.border),
         text: pack(theme.foreground),
         muted: pack(theme.muted_foreground),
         accent: pack(theme.primary),
-        accent_fg: pack(theme.primary_foreground),
         ok: pack(theme.success),
         warn: pack(theme.warning),
         err: pack(theme.danger),

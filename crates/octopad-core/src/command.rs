@@ -109,6 +109,10 @@ pub enum Command {
     SetInputLink {
         policy: InputLinkPolicy,
     },
+    /// Remember whether the window is dark, light or follows the system.
+    SetTheme {
+        theme: crate::snapshot::ThemePref,
+    },
     SetLinkConnected {
         link: TransportLink,
         connected: bool,
@@ -189,6 +193,7 @@ impl Command {
             Self::ExportProfile => "exportProfile",
             Self::ExportProfileFile { .. } => "exportProfileFile",
             Self::SetInputLink { .. } => "setInputLink",
+            Self::SetTheme { .. } => "setTheme",
             Self::SetLinkConnected { .. } => "setLinkConnected",
             Self::SetHostSlot { .. } => "setHostSlot",
             Self::SwitchHost { .. } => "switchHost",

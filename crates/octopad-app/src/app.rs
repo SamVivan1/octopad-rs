@@ -16,12 +16,10 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{
-    ActiveTheme as _, IconName, Theme, ThemeMode, TitleBar, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, IconName, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::{
-    Command, Core, CoreOptions, Direction, Event, Level, Snapshot, Trigger, Update,
+    Command, Core, CoreOptions, Direction, Event, Level, Snapshot, ThemePref, Trigger, Update,
 };
 
 use crate::pages::Page;
@@ -111,15 +109,16 @@ impl OctoPadApp {
         cx: &mut Context<Self>,
         wake: std::sync::mpsc::Receiver<()>,
     ) -> Self {
-        // Follow the Windows light/dark appearance instead of hard-coding one.
-        let mode = match window.appearance() {
-            WindowAppearance::Light | WindowAppearance::VibrantLight => ThemeMode::Light,
-            _ => ThemeMode::Dark,
-        };
-        Theme::change(mode, None, cx);
-
         let core = Core::start(CoreOptions::default());
         let snapshot = core.snapshot();
+        // The saved Dark / Light / System choice; System follows Windows live.
+        crate::theme::apply(snapshot.theme, cx);
+        let appearance = cx.observe_window_appearance(window, |app, _, cx| {
+            if app.snapshot.theme == ThemePref::System {
+                crate::theme::apply(ThemePref::System, cx);
+                cx.notify();
+            }
+        });
         let updates = core.subscribe();
 
         // The core owns its own thread; the window polls the subscription and
@@ -186,6 +185,7 @@ impl OctoPadApp {
         ha_token_input.update(cx, |input, cx| input.set_masked(true, window, cx));
         let ha_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search entities"));
         let subscriptions = vec![
+            appearance,
             cx.subscribe(&ha_filter, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
