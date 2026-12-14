@@ -614,6 +614,9 @@ impl OctoPadApp {
         let collapsed = self.sidebar_collapsed;
         div()
             .id("menu")
+            // Inside the title bar a plain child is part of the drag area and the
+            // system swallows the click; occluding makes it an ordinary button.
+            .occlude()
             .w(px(32.))
             .h(px(32.))
             .flex()
@@ -635,6 +638,9 @@ impl OctoPadApp {
         let p = self.palette(cx);
         div()
             .id("file-menu")
+            // Inside the title bar a plain child is part of the drag area and the
+            // system swallows the click; occluding makes it an ordinary button.
+            .occlude()
             .h(px(32.))
             .px_3()
             .flex()
@@ -743,6 +749,9 @@ impl OctoPadApp {
         let label = if dirty { "Save •" } else { "Save" };
         div()
             .id("save")
+            // Inside the title bar a plain child is part of the drag area and the
+            // system swallows the click; occluding makes it an ordinary button.
+            .occlude()
             .h(px(32.))
             .px_4()
             .flex()
