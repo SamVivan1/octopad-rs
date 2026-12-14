@@ -193,7 +193,7 @@ pub fn preset_slug(name: &str) -> String {
     }
 }
 
-fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), CoreError> {
+pub(crate) fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), CoreError> {
     write_json_with(path, value, false)
 }
 

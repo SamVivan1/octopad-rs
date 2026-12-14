@@ -40,9 +40,26 @@ pub struct HaState {
     pub configured: bool,
     pub connected: bool,
     pub message: String,
+    /// The saved URL; the token is never part of a snapshot.
+    pub url: Option<String>,
     /// "live", "cache" or "empty".
     pub entity_source: String,
     pub entity_count: u32,
+    /// Controllable entities, sorted by domain then friendly name.
+    pub entities: Vec<HaEntity>,
+}
+
+/// One Home Assistant entity the action editor can offer. Field names are the
+/// ones `ha_entities_cache.json` uses, so both apps share the cache file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HaEntity {
+    pub entity_id: String,
+    pub domain: String,
+    pub friendly_name: String,
+    pub state: Option<String>,
+    pub icon: Option<String>,
+    pub services: Vec<String>,
+    pub default_service: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
