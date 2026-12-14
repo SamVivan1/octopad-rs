@@ -4,6 +4,7 @@ mod common;
 mod config;
 mod device;
 mod hardware;
+mod home_assistant;
 mod lifecycle;
 mod links;
 mod presets;

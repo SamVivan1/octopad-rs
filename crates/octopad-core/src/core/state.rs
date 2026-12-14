@@ -12,9 +12,11 @@ use crate::actions::runner::Job;
 use crate::command::Command;
 use crate::config::{Action, Config, normalize_value};
 use crate::event::{Event, Level};
+use crate::ha::http::UreqHttp;
+use crate::ha::runtime::HaRuntime;
 use crate::link::LinkManager;
 use crate::protocol::ButtonEvent;
-use crate::snapshot::{DeviceState, HaState, Snapshot, TransportState, UpdateState};
+use crate::snapshot::{DeviceState, Snapshot, TransportState, UpdateState};
 use crate::storage::{self, CorePaths};
 use crate::transport::ble::BleHandle;
 use crate::transport::manager::SerialManager;
@@ -47,7 +49,7 @@ pub(super) struct AppState {
     pub(super) ble: TransportState,
     pub(super) device: DeviceState,
     pub(super) pad_synced: Option<bool>,
-    pub(super) ha: HaState,
+    pub(super) ha_rt: HaRuntime,
     pub(super) updates: UpdateState,
     pub(super) serial_io: Option<SerialManager>,
     pub(super) sync: Option<ActionSync>,
@@ -118,6 +120,8 @@ impl AppState {
         let mode_index =
             (config.active_mode_index as usize).min(config.modes.len().saturating_sub(1)) as u8;
 
+        let ha_rt = HaRuntime::new(paths.clone(), Arc::new(UreqHttp), false);
+
         Self {
             paths,
             app_version,
@@ -133,7 +137,7 @@ impl AppState {
             ble: TransportState::default(),
             device: DeviceState::default(),
             pad_synced: None,
-            ha: HaState::default(),
+            ha_rt,
             updates: UpdateState::default(),
             serial_io: None,
             sync: None,
@@ -164,6 +168,12 @@ impl AppState {
             }
         }
         events
+    }
+
+    /// Finished Home Assistant calls; true in `changed` when a snapshot differs.
+    pub(super) fn poll_ha(&mut self, now: Instant) -> (Vec<Event>, bool) {
+        let events = self.ha_rt.poll(now);
+        (events, self.ha_rt.take_changed())
     }
 
     pub(super) fn refresh_flags(&self) {
@@ -234,7 +244,7 @@ impl AppState {
             pad_synced: self.pad_synced,
             apps: self.apps.clone(),
             audio_outputs: self.audio_outputs.clone(),
-            ha: self.ha.clone(),
+            ha: self.ha_rt.state().clone(),
             updates: self.updates.clone(),
         }
     }

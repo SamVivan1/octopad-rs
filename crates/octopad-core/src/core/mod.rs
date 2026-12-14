@@ -131,6 +131,8 @@ impl Core {
         let (command_tx, command_rx) = unbounded();
         if options.hardware {
             let platform = crate::platform::create();
+            state.ha_rt.enable_network();
+            state.ha_rt.start();
             state.jobs = start_action_runner(platform.system, &state, &command_tx, &subscribers);
             state.outputs_source = platform.outputs;
             state.audio_outputs = (state.outputs_source)();
@@ -152,8 +154,11 @@ impl Core {
                     let command = match command_rx.recv_timeout(TICK) {
                         Ok(command) => command,
                         Err(RecvTimeoutError::Timeout) => {
-                            let mut events = state.poll_serial(Instant::now());
-                            if !events.is_empty() {
+                            let now = Instant::now();
+                            let mut events = state.poll_serial(now);
+                            let (ha_events, ha_changed) = state.poll_ha(now);
+                            events.extend(ha_events);
+                            if !events.is_empty() || ha_changed {
                                 for event in events.drain(..) {
                                     broadcast(&worker_subscribers, Update::Event(event));
                                 }
@@ -246,7 +251,6 @@ fn start_action_runner(
     commands: &Sender<Command>,
     subscribers: &Subscribers,
 ) -> Option<Sender<Job>> {
-    use crate::actions::HomeAssistantNotReady;
     use crate::actions::pad::ChannelPad;
 
     let report_to = subscribers.clone();
@@ -256,7 +260,7 @@ fn start_action_runner(
             commands.clone(),
             state.pad_connected.clone(),
         )),
-        Box::new(HomeAssistantNotReady),
+        Box::new(state.ha_rt.live()),
         Arc::new(move |event| broadcast(&report_to, Update::Event(event))),
     )
     .ok()?;

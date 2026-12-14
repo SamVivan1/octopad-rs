@@ -128,9 +128,14 @@ pub mod fake {
         pub timeout: Duration,
     }
 
+    type Reply = Result<Response, HttpError>;
+
     #[derive(Default)]
     pub struct FakeHttp {
-        replies: Mutex<VecDeque<Result<Response, HttpError>>>,
+        replies: Mutex<VecDeque<Reply>>,
+        /// Answers for a URL suffix, tried before the plain queue; use them when
+        /// two threads call at once and the order is not fixed.
+        routes: Mutex<Vec<(String, VecDeque<Reply>)>>,
         pub seen: Mutex<Vec<Seen>>,
     }
 
@@ -140,6 +145,26 @@ pub mod fake {
                 status,
                 body: body.as_bytes().to_vec(),
             }));
+            self
+        }
+        pub fn route(&self, suffix: &str, status: u16, body: &str) -> &Self {
+            self.route_reply(
+                suffix,
+                Ok(Response {
+                    status,
+                    body: body.as_bytes().to_vec(),
+                }),
+            )
+        }
+        pub fn route_fail(&self, suffix: &str, error: HttpError) -> &Self {
+            self.route_reply(suffix, Err(error))
+        }
+        fn route_reply(&self, suffix: &str, reply: Reply) -> &Self {
+            let mut routes = self.routes.lock().unwrap();
+            match routes.iter_mut().find(|(s, _)| s == suffix) {
+                Some((_, queue)) => queue.push_back(reply),
+                None => routes.push((suffix.to_string(), VecDeque::from([reply]))),
+            }
             self
         }
         pub fn fail(&self, error: HttpError) -> &Self {
@@ -163,6 +188,18 @@ pub mod fake {
                     .map(|b| String::from_utf8_lossy(b).into_owned()),
                 timeout: request.timeout,
             });
+            let routed = {
+                let mut routes = self.routes.lock().unwrap();
+                routes
+                    .iter_mut()
+                    .find(|(suffix, queue)| {
+                        request.url.ends_with(suffix.as_str()) && !queue.is_empty()
+                    })
+                    .and_then(|(_, queue)| queue.pop_front())
+            };
+            if let Some(reply) = routed {
+                return reply;
+            }
             self.replies
                 .lock()
                 .unwrap()
