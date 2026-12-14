@@ -10,7 +10,7 @@ entity list (cached), service calls and webhooks — same behaviour as
 
 | ID | Status | Owner | Updated | Task | Done when |
 |----|--------|-------|---------|------|-----------|
-| M4-01 | todo | — | — | HA client core | blocking HTTP client behind the existing worker; `GET /api/` tests a connection; errors classified (auth, unreachable, timeout) with the Python messages |
+| M4-01 | done | claude | 2026-12-14 | HA client core | blocking HTTP client behind the existing worker; `GET /api/` tests a connection; errors classified (auth, unreachable, timeout) with the Python messages |
 | M4-02 | todo | — | — | Credentials storage | read/write `ha_config.json` with the same keys and owner-only permissions on Unix; never log the token |
 | M4-03 | todo | — | — | Entity list and cache | fetch `/api/states`, decorate with domain/friendly name/services/icon/default service, cache to disk with a timestamp, refresh on demand and at startup |
 | M4-04 | todo | — | — | Service calls | `POST /api/services/<domain>/<service>` with entity and data; domain inferred from the entity id when absent |
@@ -37,3 +37,4 @@ entity list (cached), service calls and webhooks — same behaviour as
 | Date | Task | Commit | What changed |
 |------|------|--------|--------------|
 | 2026-12-13 | — | — | Milestone written, no code started |
+| 2026-12-14 | M4-01 | — | `ha::http` (the only file that names `ureq`, ADR 0012, fake server for tests) and `ha::client::check_connection` with the Python messages: connected, 401, other HTTP status, timeout, unreachable. 3 s limit as the Python read timeout |

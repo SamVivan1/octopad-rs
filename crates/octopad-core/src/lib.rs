@@ -30,6 +30,7 @@ pub mod core;
 pub mod error;
 pub mod event;
 pub mod firmware;
+pub mod ha;
 pub mod link;
 pub mod platform;
 pub mod protocol;

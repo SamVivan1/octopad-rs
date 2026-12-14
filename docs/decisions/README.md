@@ -16,5 +16,6 @@ consequences, alternatives rejected.
 | [0009](0009-serialport.md) | `serialport` for USB serial | accepted |
 | [0010](0010-ble-stack.md) | `btleplug` + a private `tokio` runtime for Bluetooth LE | accepted |
 | [0011](0011-windows-crate.md) | `windows` crate for OS actions (SendInput, Core Audio, shell) | accepted |
+| [0012](0012-ureq-http.md) | `ureq` for Home Assistant HTTP | accepted |
 
 A dependency that does not appear in an ADR needs one before it is merged.
