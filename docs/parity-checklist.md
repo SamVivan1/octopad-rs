@@ -49,7 +49,7 @@ Status: **done** = ported and covered by a test or visible in the window ·
 
 | Behaviour | Status | Notes |
 |-----------|--------|-------|
-| Port discovery and hot plug | partial | candidate filter + miss rule tested (M1-01); hot plug and release verified on a real pad (M1-03); physical unplug still on the checklist |
+| Port discovery and hot plug | partial | candidate filter + miss rule tested (M1-01); hot plug and release verified on a real pad (M1-03); physical unplug and replug verified on a real pad (M8-07) |
 | Pad identification before talking to it | done | `WHO`/`HELLO` gate (M1-01), foreign `HELLO` rejected, name/version/host/proto/app from `INFO` (M1-05); verified on a real pad |
 | BLE via Nordic UART | partial | connect, notify, write verified on a real pad (M1-04); presses and command replies wired in M1-06/07 |
 | Remembered pad serial | done | `remember_pad` writes `pad_usb_serial` on identification (M1-03); BLE-only `+2` mapping not ported yet |
