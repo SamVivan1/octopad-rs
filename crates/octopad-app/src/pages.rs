@@ -1077,6 +1077,73 @@ impl OctoPadApp {
             )
             .child(
                 card(&p)
+                    .child(div().text_sm().child("Home Assistant"))
+                    .child(muted_text(
+                        &p,
+                        "The token is stored in ha_config.json only, never in the profile.",
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(muted_text(&p, "Status"))
+                            .child(div().flex_1())
+                            .child({
+                                let (health, text) = crate::tray::ha_label(&self.snapshot.ha);
+                                let colour = match health {
+                                    crate::tray::HaHealth::Connected => p.ok,
+                                    crate::tray::HaHealth::Checking => p.warn,
+                                    crate::tray::HaHealth::Disconnected => p.err,
+                                    crate::tray::HaHealth::NotConfigured => p.muted,
+                                };
+                                pill(&p, colour, text)
+                            }),
+                    )
+                    .child(muted_text(&p, &self.snapshot.ha.message))
+                    .child(muted_text(&p, "URL"))
+                    .child(Input::new(&self.ha_url_input))
+                    .child(muted_text(&p, "Long-lived access token"))
+                    .child(Input::new(&self.ha_token_input))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(self.small_button("ha-save", "Save and test", cx, |app, cx| {
+                                let url = app.ha_url_input.read(cx).value().to_string();
+                                let token = app.ha_token_input.read(cx).value().to_string();
+                                app.send(Command::SetHaCredentials { url, token });
+                                cx.notify();
+                            }))
+                            .child(self.action_button(
+                                "ha-test",
+                                "Test connection",
+                                false,
+                                Command::TestHaConnection,
+                                cx,
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(muted_text(
+                                &p,
+                                &format!(
+                                    "{} entities ({})",
+                                    self.snapshot.ha.entity_count, self.snapshot.ha.entity_source
+                                ),
+                            ))
+                            .child(div().flex_1())
+                            .child(self.action_button(
+                                "ha-reload",
+                                "Reload entities",
+                                false,
+                                Command::ReloadEntities { force: true },
+                                cx,
+                            )),
+                    ),
+            )
+            .child(
+                card(&p)
                     .child(div().text_sm().child("Host keymap"))
                     .child(muted_text(
                         &p,

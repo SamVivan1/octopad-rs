@@ -64,6 +64,13 @@ pub struct OctoPadApp {
     pub(crate) field_subs: RefCell<Vec<Subscription>>,
     /// Console command box, its history (oldest first) and the recall cursor.
     pub(crate) command_input: Entity<InputState>,
+    /// Settings: Home Assistant URL and token boxes (widget state; the token is
+    /// sent once with `SetHaCredentials` and never read back).
+    pub(crate) ha_url_input: Entity<InputState>,
+    pub(crate) ha_token_input: Entity<InputState>,
+    /// The entity picker's search box and the domain it is narrowed to.
+    pub(crate) ha_filter: Entity<InputState>,
+    pub(crate) ha_domain: Option<String>,
     pub(crate) history: Vec<String>,
     pub(crate) history_pos: Option<usize>,
     /// Stop following new lines so the log can be read.
@@ -145,7 +152,26 @@ impl OctoPadApp {
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter applications"));
         let command_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Send a command, e.g. WHO"));
+        let ha_url_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("http://homeassistant.local:8123"));
+        if let Some(url) = snapshot.ha.url.clone() {
+            ha_url_input.update(cx, |input, cx| input.set_value(url, window, cx));
+        }
+        let ha_token_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(if snapshot.ha.configured {
+                "Token saved: type a new one to replace it"
+            } else {
+                "Long-lived access token"
+            })
+        });
+        ha_token_input.update(cx, |input, cx| input.set_masked(true, window, cx));
+        let ha_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search entities"));
         let subscriptions = vec![
+            cx.subscribe(&ha_filter, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(
                 &command_input,
                 window,
@@ -182,6 +208,10 @@ impl OctoPadApp {
             field_inputs: RefCell::new(HashMap::new()),
             field_subs: RefCell::new(Vec::new()),
             command_input,
+            ha_url_input,
+            ha_token_input,
+            ha_filter,
+            ha_domain: None,
             history: Vec::new(),
             history_pos: None,
             console_paused: false,
@@ -593,6 +623,16 @@ impl OctoPadApp {
                 if ble { p.ok } else { p.muted },
                 &format!("BT {}", if ble { "Connected" } else { "Off" }),
             ))
+            .child({
+                let (health, text) = crate::tray::ha_label(&snapshot.ha);
+                let colour = match health {
+                    crate::tray::HaHealth::Connected => p.ok,
+                    crate::tray::HaHealth::Checking => p.warn,
+                    crate::tray::HaHealth::Disconnected => p.err,
+                    crate::tray::HaHealth::NotConfigured => p.muted,
+                };
+                pill(&p, colour, text)
+            })
             .child(pill(
                 &p,
                 if policy == octopad_core::InputLinkPolicy::Auto {

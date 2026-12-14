@@ -73,17 +73,17 @@ Status: **done** = ported and covered by a test or visible in the window ·
 | Bash / PowerShell script | planned | M2 |
 | Delay and chained actions | planned | M2 |
 | Mode toggle, host switch | planned | M2 |
-| Home Assistant entity / service / webhook | planned | M4 |
+| Home Assistant entity / service / webhook | done | entity picker, service chips and webhook URL field in the action editor (M4-07); run by `LiveHomeAssistant` (M4-08) |
 | Action table on the pad (standalone keys) | partial | encoding and payload ported; transport in M1 |
 
 ## Home Assistant
 
 | Behaviour | Status | Notes |
 |-----------|--------|-------|
-| Store URL and token | planned | M4 (`ha_config.json`) |
-| Test connection and report status | planned | M4 |
-| Entity list, cached and refreshed | planned | M4 |
-| Call a service / fire a webhook | planned | M4 |
+| Store URL and token | done | `ha_config.json` with the Python keys, owner-only on Unix, token never in a snapshot (M4-02, M4-06) |
+| Test connection and report status | done | Python messages; header pill and tray line (green connected, amber checking, red disconnected), refreshed every 30 s (M4-01, M4-09) |
+| Entity list, cached and refreshed | done | `ha_entities_cache.json` shared with the Python app; refreshed at startup and on demand (M4-03) |
+| Call a service / fire a webhook | done | 5 s and 4 s timeouts, Python messages (M4-04, M4-05) |
 
 ## Applications
 

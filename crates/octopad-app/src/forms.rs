@@ -8,7 +8,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::config::{MEDIA_KEYS, SYSTEM_ACTION_PRESETS};
-use octopad_core::snapshot::AppEntry;
+use octopad_core::snapshot::{AppEntry, HaEntity};
 use octopad_core::{Action, Command, Trigger};
 use serde_json::{Value, json};
 
@@ -40,8 +40,40 @@ pub(crate) fn filter_apps<'a>(apps: &'a [AppEntry], query: &str) -> Vec<&'a AppE
         .collect()
 }
 
+/// Entities of `domain` (all when `None`) whose friendly name or id contains
+/// every word of `query`, ignoring case.
+pub(crate) fn filter_entities<'a>(
+    entities: &'a [HaEntity],
+    query: &str,
+    domain: Option<&str>,
+) -> Vec<&'a HaEntity> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    entities
+        .iter()
+        .filter(|entity| domain.is_none_or(|d| entity.domain == d))
+        .filter(|entity| {
+            let haystack = format!("{} {}", entity.friendly_name, entity.entity_id).to_lowercase();
+            words.iter().all(|word| haystack.contains(word.as_str()))
+        })
+        .collect()
+}
+
 /// How many matches the picker shows at once.
 const PICKER_ROWS: usize = 8;
+
+/// The services to offer: those of the chosen entity, else of its domain.
+fn services_for(entities: &[HaEntity], entity_id: &str, domain: &str) -> Vec<String> {
+    let by_entity = entities.iter().find(|e| e.entity_id == entity_id);
+    let by_domain = || {
+        entities
+            .iter()
+            .find(|e| !domain.is_empty() && e.domain == domain)
+    };
+    by_entity
+        .or_else(by_domain)
+        .map(|e| e.services.clone())
+        .unwrap_or_default()
+}
 
 fn note(p: &Palette, text: &'static str) -> impl IntoElement {
     div().text_xs().text_color(p.muted()).child(text)
@@ -151,6 +183,176 @@ impl OctoPadApp {
             });
         }
         Input::new(&input).into_any_element()
+    }
+
+    /// The Home Assistant service form: pick an entity, then a service.
+    fn home_assistant_form(
+        &self,
+        trigger: Trigger,
+        index: usize,
+        action: &Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette(cx);
+        let ha = &self.snapshot.ha;
+        let id = |part: &str| format!("f-{}-{index}-ha-{part}", trigger.as_str());
+        let entity_id = action.str_field("entityId").to_string();
+        let current = if !ha.configured {
+            "Home Assistant not configured (Settings)".to_string()
+        } else if entity_id.is_empty() {
+            "No entity selected".to_string()
+        } else {
+            match action.str_field("friendlyName") {
+                "" => entity_id.clone(),
+                name => format!("{name} ({entity_id})"),
+            }
+        };
+        let query = self.ha_filter.read(cx).value().to_string();
+        let matches = filter_entities(&ha.entities, &query, self.ha_domain.as_deref());
+        let total = matches.len();
+        let rows = matches
+            .into_iter()
+            .take(PICKER_ROWS)
+            .map(|entity| {
+                let chosen = entity.entity_id == entity_id;
+                let picked = entity.clone();
+                div()
+                    .id(id(&format!("entity-{}", entity.entity_id)))
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(if chosen { p.accent() } else { p.text() })
+                    .child(format!("[{}]  {}", entity.domain, entity.friendly_name))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        let picked = picked.clone();
+                        app.edit_action(trigger, index, |action| {
+                            action
+                                .fields
+                                .insert("entityId".into(), json!(picked.entity_id));
+                            action.fields.insert("domain".into(), json!(picked.domain));
+                            action
+                                .fields
+                                .insert("service".into(), json!(picked.default_service));
+                            action
+                                .fields
+                                .insert("friendlyName".into(), json!(picked.friendly_name));
+                            true
+                        });
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let mut domains: Vec<&str> = ha.entities.iter().map(|e| e.domain.as_str()).collect();
+        domains.dedup();
+        let domain_chip = |name: Option<&str>, cx: &mut Context<Self>| {
+            let on = self.ha_domain.as_deref() == name;
+            let owned = name.map(str::to_string);
+            div()
+                .id(id(&format!("domain-{}", name.unwrap_or("all"))))
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .text_xs()
+                .border_1()
+                .border_color(if on { p.accent() } else { p.border() })
+                .bg(if on { p.card() } else { p.panel() })
+                .text_color(if on { p.text() } else { p.muted() })
+                .child(name.unwrap_or("All").to_string())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.ha_domain = owned.clone();
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        let chips = h_flex()
+            .gap_1()
+            .flex_wrap()
+            .child(domain_chip(None, cx))
+            .children(
+                domains
+                    .into_iter()
+                    .map(|domain| domain_chip(Some(domain), cx))
+                    .collect::<Vec<_>>(),
+            );
+        let summary = if total > PICKER_ROWS {
+            format!("{total} matches, showing {PICKER_ROWS}: type to narrow")
+        } else {
+            format!("{total} entities")
+        };
+        let reload = div()
+            .id(id("reload"))
+            .text_xs()
+            .text_color(p.accent())
+            .child("Reload entities")
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.send(Command::ReloadEntities { force: true });
+                cx.notify();
+            }));
+        let services = services_for(
+            &self.snapshot.ha.entities,
+            &entity_id,
+            action.str_field("domain"),
+        );
+        let service = action.str_field("service").to_string();
+        let service_chips = h_flex()
+            .gap_1()
+            .flex_wrap()
+            .children(services.into_iter().map(|name| {
+                let on = service == name;
+                let label = name.clone();
+                self.chip(
+                    id(&format!("svc-{name}")),
+                    label,
+                    on,
+                    (trigger, index),
+                    cx,
+                    move |action| {
+                        action.fields.insert("service".into(), json!(name));
+                        true
+                    },
+                )
+            }));
+        let entity_field = self.text_field(
+            (trigger, index),
+            "entityId",
+            action.str_field("entityId"),
+            FieldKind::Text,
+            window,
+            cx,
+        );
+        let service_field = self.text_field(
+            (trigger, index),
+            "service",
+            action.str_field("service"),
+            FieldKind::Text,
+            window,
+            cx,
+        );
+        v_flex()
+            .gap_2()
+            .child(div().text_sm().text_color(p.text()).child(current))
+            .child(self.field_row("Find an entity", Input::new(&self.ha_filter), cx))
+            .child(chips)
+            .child(
+                v_flex()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(p.border())
+                    .bg(p.panel())
+                    .children(rows),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_xs().text_color(p.muted()).child(summary))
+                    .child(reload),
+            )
+            .child(self.field_row("Service", service_chips, cx))
+            .child(self.field_row("Entity id (manual)", entity_field, cx))
+            .child(self.field_row("Service (manual)", service_field, cx))
+            .into_any_element()
     }
 
     fn field_row(
@@ -494,11 +696,25 @@ impl OctoPadApp {
                 "The pad's firmware owns the layer; this key only mirrors it.",
             )
             .into_any_element(),
-            "home_assistant" | "ha_webhook" => note(
-                &p,
-                "Home Assistant actions arrive in a later milestone; this one is kept but not run.",
-            )
-            .into_any_element(),
+            "home_assistant" => self.home_assistant_form(trigger, index, action, window, cx),
+            "ha_webhook" => {
+                let url = self.text_field(
+                    (trigger, index),
+                    "url",
+                    action.str_field("url"),
+                    FieldKind::Text,
+                    window,
+                    cx,
+                );
+                v_flex()
+                    .gap_2()
+                    .child(self.field_row("Webhook URL", url, cx))
+                    .child(note(
+                        &p,
+                        "POSTs an empty JSON body to this URL. The URL is the secret: no token is sent.",
+                    ))
+                    .into_any_element()
+            }
             _ => div().when(false, |d| d).into_any_element(),
         }
     }
@@ -507,6 +723,49 @@ impl OctoPadApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entity(id: &str, name: &str) -> HaEntity {
+        HaEntity {
+            entity_id: id.into(),
+            domain: id.split('.').next().unwrap().into(),
+            friendly_name: name.into(),
+            state: None,
+            icon: None,
+            services: vec!["toggle".into(), "turn_on".into()],
+            default_service: "toggle".into(),
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_entity_picker_filters_by_word_in_name_or_id_and_by_domain() {
+        let list = [
+            entity("light.kitchen", "Kitchen Ceiling"),
+            entity("light.attic", "Attic"),
+            entity("switch.kitchen_fan", "Extractor"),
+        ];
+        let ids = |query: &str, domain: Option<&str>| -> Vec<String> {
+            filter_entities(&list, query, domain)
+                .into_iter()
+                .map(|e| e.entity_id.clone())
+                .collect()
+        };
+        assert_eq!(ids("", None).len(), 3);
+        assert_eq!(
+            ids("KITCHEN", None),
+            ["light.kitchen", "switch.kitchen_fan"]
+        );
+        assert_eq!(ids("kitchen ceil", None), ["light.kitchen"]);
+        assert_eq!(ids("fan", Some("switch")), ["switch.kitchen_fan"]);
+        assert!(ids("kitchen", Some("cover")).is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn services_come_from_the_entity_then_the_domain() {
+        let list = [entity("light.a", "A")];
+        assert_eq!(services_for(&list, "light.a", ""), ["toggle", "turn_on"]);
+        assert_eq!(services_for(&list, "", "light"), ["toggle", "turn_on"]);
+        assert!(services_for(&list, "", "").is_empty());
+    }
 
     // `use super::*` brings in gpui's own `test` attribute; ask for std's.
     #[::core::prelude::v1::test]

@@ -115,7 +115,9 @@ impl HaRuntime {
 
     /// Check the connection and refresh the entities once, at startup.
     pub fn start(&mut self) {
-        if self.is_configured() {
+        if self.is_configured() && self.network {
+            self.state.checking = true;
+            self.changed = true;
             self.spawn_check();
             self.spawn_scan(false);
         }
@@ -170,7 +172,8 @@ impl HaRuntime {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(creds);
         self.changed = true;
-        if configured {
+        if configured && self.network {
+            self.state.checking = true;
             self.spawn_check();
             self.spawn_scan(true);
         }
@@ -251,7 +254,11 @@ impl HaRuntime {
                     }
                     self.check_inflight = false;
                     self.last_check = Some(now);
-                    if self.state.connected != check.ok || self.state.message != check.message {
+                    if self.state.connected != check.ok
+                        || self.state.message != check.message
+                        || self.state.checking
+                    {
+                        self.state.checking = false;
                         self.state.connected = check.ok;
                         self.state.message = check.message.clone();
                         self.changed = true;

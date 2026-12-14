@@ -5,6 +5,7 @@
 //! [`TrayAction`] that the window turns into a `Command`.
 
 use octopad_core::config::{BUILT_IN_PRESETS, InputLinkPolicy};
+use octopad_core::snapshot::HaState;
 use octopad_core::{Command, Snapshot};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -27,6 +28,28 @@ pub fn health(snapshot: &Snapshot) -> Health {
     }
 }
 
+/// What the Home Assistant pill and the tray line say; same meaning as the
+/// Python app: green connected, amber checking, red disconnected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HaHealth {
+    NotConfigured,
+    Checking,
+    Connected,
+    Disconnected,
+}
+
+pub fn ha_label(ha: &HaState) -> (HaHealth, &'static str) {
+    if !ha.configured {
+        (HaHealth::NotConfigured, "HA: not set up")
+    } else if ha.connected {
+        (HaHealth::Connected, "HA: Connected")
+    } else if ha.checking {
+        (HaHealth::Checking, "HA: checking...")
+    } else {
+        (HaHealth::Disconnected, "HA: disconnected")
+    }
+}
+
 /// What a click in the tray asks of the window.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TrayAction {
@@ -44,6 +67,7 @@ struct MenuState {
     dirty: bool,
     usb_released: bool,
     usb_connected: bool,
+    ha: HaHealth,
 }
 
 impl MenuState {
@@ -55,6 +79,7 @@ impl MenuState {
             dirty: snapshot.dirty,
             usb_released: snapshot.usb_released,
             usb_connected: snapshot.serial.connected,
+            ha: ha_label(&snapshot.ha).0,
         }
     }
 }
@@ -210,6 +235,21 @@ fn build_menu(state: &MenuState) -> Menu {
         ));
     }
     let _ = menu.append(&PredefinedMenuItem::separator());
+    if state.ha != HaHealth::NotConfigured {
+        let label = match state.ha {
+            HaHealth::Connected => "Home Assistant: connected",
+            HaHealth::Checking => "Home Assistant: checking...",
+            _ => "Home Assistant: disconnected",
+        };
+        let _ = menu.append(&MenuItem::with_id("ha-status", label, false, None));
+        let _ = menu.append(&MenuItem::with_id(
+            "ha-test",
+            "Test Home Assistant",
+            true,
+            None,
+        ));
+        let _ = menu.append(&PredefinedMenuItem::separator());
+    }
     let _ = menu.append(&MenuItem::with_id("quit", "Quit", true, None));
     menu
 }
@@ -222,6 +262,7 @@ pub fn action_for(id: &str) -> Option<TrayAction> {
         "save" => TrayAction::Send(Command::Save),
         "release" => TrayAction::Send(Command::ReleaseUsb),
         "reconnect" => TrayAction::Send(Command::ReconnectUsb),
+        "ha-test" => TrayAction::Send(Command::TestHaConnection),
         _ => {
             if let Some(policy) = id.strip_prefix("link:") {
                 let policy = match policy {
@@ -264,6 +305,23 @@ mod tests {
         );
         assert_eq!(action_for("link:bogus"), None);
         assert_eq!(action_for("nope"), None);
+    }
+
+    #[test]
+    fn the_home_assistant_pill_keeps_the_python_meaning() {
+        let mut ha = HaState::default();
+        assert_eq!(ha_label(&ha), (HaHealth::NotConfigured, "HA: not set up"));
+        ha.configured = true;
+        ha.checking = true;
+        assert_eq!(ha_label(&ha), (HaHealth::Checking, "HA: checking..."));
+        ha.checking = false;
+        assert_eq!(ha_label(&ha), (HaHealth::Disconnected, "HA: disconnected"));
+        ha.connected = true;
+        assert_eq!(ha_label(&ha), (HaHealth::Connected, "HA: Connected"));
+        assert_eq!(
+            action_for("ha-test"),
+            Some(TrayAction::Send(Command::TestHaConnection))
+        );
     }
 
     #[test]

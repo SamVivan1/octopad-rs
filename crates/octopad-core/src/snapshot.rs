@@ -39,6 +39,8 @@ pub struct DeviceState {
 pub struct HaState {
     pub configured: bool,
     pub connected: bool,
+    /// True from saving credentials (or startup) until the first answer.
+    pub checking: bool,
     pub message: String,
     /// The saved URL; the token is never part of a snapshot.
     pub url: Option<String>,
