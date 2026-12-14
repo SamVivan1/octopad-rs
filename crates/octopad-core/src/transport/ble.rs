@@ -186,7 +186,10 @@ pub struct BleHandle {
 impl BleHandle {
     /// `initial` is read on every (re)connect and written to the pad: the
     /// `TIMING:` line first, then `INFO`.
-    pub fn spawn(initial: Arc<Mutex<Vec<String>>>) -> std::io::Result<Self> {
+    pub fn spawn(
+        initial: Arc<Mutex<Vec<String>>>,
+        pad_id_file: std::path::PathBuf,
+    ) -> std::io::Result<Self> {
         let (event_tx, events) = unbounded();
         let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
         let thread = std::thread::Builder::new()
@@ -198,7 +201,7 @@ impl BleHandle {
                 else {
                     return;
                 };
-                runtime.block_on(run(event_tx, command_rx, initial));
+                runtime.block_on(run(event_tx, command_rx, initial, pad_id_file));
             })?;
         Ok(Self {
             commands,
@@ -243,7 +246,12 @@ impl Drop for BleHandle {
 
 type CommandRx = tokio::sync::mpsc::UnboundedReceiver<BleCommand>;
 
-async fn run(events: Sender<BleEvent>, mut commands: CommandRx, initial: Arc<Mutex<Vec<String>>>) {
+async fn run(
+    events: Sender<BleEvent>,
+    mut commands: CommandRx,
+    initial: Arc<Mutex<Vec<String>>>,
+    pad_id_file: std::path::PathBuf,
+) {
     let mut delay = RECONNECT_START;
     let mut released = false;
     loop {
@@ -256,7 +264,7 @@ async fn run(events: Sender<BleEvent>, mut commands: CommandRx, initial: Arc<Mut
             }
             continue;
         }
-        match session(&events, &mut commands, &initial).await {
+        match session(&events, &mut commands, &initial, &pad_id_file).await {
             Ok(End::Stop) => return,
             Ok(End::Release) => released = true,
             Ok(End::Dropped) => {
@@ -302,6 +310,7 @@ async fn session(
     events: &Sender<BleEvent>,
     commands: &mut CommandRx,
     initial: &Arc<Mutex<Vec<String>>>,
+    pad_id_file: &std::path::Path,
 ) -> Result<End, String> {
     let manager = Manager::new()
         .await
@@ -317,7 +326,7 @@ async fn session(
     // Scanning and the connect/discover dance can take a while; a stop or a
     // release must not wait for them.
     let setup = async {
-        let (peripheral, name) = find_pad(&adapter).await?;
+        let (peripheral, name) = find_pad(&adapter, pad_id_file).await?;
         // The link can drop while Windows reads the GATT table; btleplug then
         // keeps services with no characteristics and never refills them. Start over.
         let mut picked = None;
@@ -545,7 +554,25 @@ async fn wait_interrupt(commands: &mut CommandRx) -> End {
     }
 }
 
-async fn find_pad(adapter: &btleplug::platform::Adapter) -> Result<(Peripheral, String), String> {
+/// The pad's Bluetooth address from the USB serial the app remembered: the
+/// firmware advertises the base MAC plus 2 on the last octet.
+pub fn ble_address_from_usb_serial(text: &str) -> Option<btleplug::api::BDAddr> {
+    let mut bytes = [0u8; 6];
+    let mut parts = text.trim().split(':');
+    for slot in &mut bytes {
+        *slot = u8::from_str_radix(parts.next()?, 16).ok()?;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    bytes[5] = bytes[5].wrapping_add(2);
+    Some(btleplug::api::BDAddr::from(bytes))
+}
+
+async fn find_pad(
+    adapter: &btleplug::platform::Adapter,
+    pad_id_file: &std::path::Path,
+) -> Result<(Peripheral, String), String> {
     adapter
         .start_scan(ScanFilter::default())
         .await
@@ -576,12 +603,36 @@ async fn find_pad(adapter: &btleplug::platform::Adapter) -> Result<(Peripheral, 
         tokio::time::sleep(Duration::from_millis(500)).await;
     };
     let _ = adapter.stop_scan().await;
+    // A pad that is already connected to this computer (its keyboard side) does
+    // not advertise, so a scan cannot see it. Windows still knows the address:
+    // reach it directly (the Python app, which only scans, never gets here).
+    #[cfg(windows)]
+    if result.is_err()
+        && let Some(address) = std::fs::read_to_string(pad_id_file)
+            .ok()
+            .and_then(|text| ble_address_from_usb_serial(&text))
+        && let Ok(peripheral) = adapter
+            .add_peripheral(&btleplug::platform::PeripheralId::from(address))
+            .await
+    {
+        return Ok((peripheral, DEFAULT_NAME.into()));
+    }
+    #[cfg(not(windows))]
+    let _ = pad_id_file;
     result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ble_address_is_the_usb_serial_plus_two() {
+        let address = ble_address_from_usb_serial("E0:72:A1:6C:F8:70\n").unwrap();
+        assert_eq!(address.to_string().to_uppercase(), "E0:72:A1:6C:F8:72");
+        assert!(ble_address_from_usb_serial("AA:BB").is_none());
+        assert!(ble_address_from_usb_serial("E0:72:A1:6C:F8:70:01").is_none());
+    }
 
     #[test]
     fn pad_is_found_by_either_service_or_by_name() {

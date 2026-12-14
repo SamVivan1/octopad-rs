@@ -119,7 +119,7 @@ impl Core {
                 state.paths.pad_id_file(),
             ));
             state.refresh_ble_initial();
-            match BleHandle::spawn(state.ble_initial.clone()) {
+            match BleHandle::spawn(state.ble_initial.clone(), state.paths.pad_id_file()) {
                 Ok(handle) => {
                     *state
                         .update_rt
