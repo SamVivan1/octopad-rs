@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=OctoPad
+Comment=Configure and run the OctoPad macropad
+Exec=octopad-app
+Icon=octopad
+Terminal=false
+Categories=Utility;
+StartupWMClass=octopad-app

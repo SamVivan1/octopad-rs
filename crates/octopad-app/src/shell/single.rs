@@ -24,8 +24,8 @@ pub fn acquire(name: &str) -> Role {
     imp::acquire(name)
 }
 
-#[cfg(not(windows))]
-use super::fallback as imp;
+#[cfg(unix)]
+use super::unix as imp;
 #[cfg(windows)]
 use super::windows as imp;
 

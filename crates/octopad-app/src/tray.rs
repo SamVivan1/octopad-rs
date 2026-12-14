@@ -93,6 +93,13 @@ impl Tray {
     /// `None` when the system refuses a tray icon; the caller then keeps the
     /// window closable for real.
     pub fn new(snapshot: &Snapshot) -> Option<Self> {
+        // tray-icon draws through GTK on Linux, which must be initialised on
+        // this thread first (ADR 0014). No display: no tray, like any refusal.
+        #[cfg(target_os = "linux")]
+        if let Err(error) = gtk::init() {
+            tracing::warn!("no tray icon: GTK did not start: {error}");
+            return None;
+        }
         let state = MenuState::of(snapshot);
         let menu = build_menu(&state);
         let icon = TrayIconBuilder::new()
@@ -122,6 +129,11 @@ impl Tray {
 
     /// Clicks since the last call.
     pub fn poll(&self) -> Vec<TrayAction> {
+        // GPUI runs no GTK main loop, so the menu is serviced from here.
+        #[cfg(target_os = "linux")]
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        }
         let mut actions = Vec::new();
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if let Some(action) = action_for(&event.id.0) {

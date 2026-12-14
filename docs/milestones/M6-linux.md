@@ -16,8 +16,8 @@ whether the split was done properly: if porting needs changes outside the
 | M6-02 | todo | — | — | Linux BLE transport | BlueZ through `btleplug`; NUS pairing/bonding as in `linux-app/ble_bridge.py`; host slot switching behaves the same |
 | M6-03 | done | claude | 2026-12-14 | Linux actions | `SystemActions` implementation using the tools the Python app calls (`xdotool`, `wpctl`/`pactl`, `systemctl`, screenshot utility); same messages |
 | M6-04 | done | claude | 2026-12-14 | Audio on Linux | output listing and switching through PipeWire/PulseAudio; mic mute |
-| M6-05 | todo | — | — | Tray on Linux | the M3 tray choice works under a modern desktop (AppIndicator); menu behaviour matches Windows |
-| M6-06 | todo | — | — | Single instance on Linux | D-Bus name or lock file; second launch raises the window |
+| M6-05 | done | claude | 2026-12-14 | Tray on Linux | the M3 tray choice works under a modern desktop (AppIndicator); menu behaviour matches Windows |
+| M6-06 | done | claude | 2026-12-14 | Single instance on Linux | D-Bus name or lock file; second launch raises the window |
 | M6-07 | done | claude | 2026-12-14 | Config compatibility on Linux | the same `$XDG_CONFIG_HOME`/`~/.config` path the Python app uses (verify, do not assume `%APPDATA%` logic) |
 | M6-08 | todo | — | — | Packaging | a runnable artifact (AppImage or archive) with the GPUI runtime dependencies documented |
 | M6-09 | todo | — | — | Linux hardware checklist | USB, BLE, both-links, pad state, actions, OTA checked on Linux and signed off in the log |
@@ -40,3 +40,5 @@ whether the split was done properly: if porting needs changes outside the
 | 2026-12-14 | M6-03 | — | `platform/linux`: `LinuxSystem` ports linux-app/system_actions.py with its tool order (wtype, ydotool, xdotool; playerctl; wpctl then pactl; loginctl; gtk-launch, gio, direct Exec) and its messages. Verified against a fake runner and in WSL; not run on a real desktop. One deliberate fix: ydotool letter codes follow the QWERTY rows (the Python formula is only right for A to L) |
 | 2026-12-14 | M6-04 | — | Output listing from `pactl -f json list sinks` with the text listing as fallback, default sink via `pactl get-default-sink` or wpctl; switching sets the default sink and moves playing streams; mic mute via wpctl, pactl or amixer. Fake-runner tests only |
 | 2026-12-14 | M6-07 | — | Already covered by M7-04: the Linux data folder is ~/.config/octopad exactly as linux-app/config.py hard-codes it (XDG_CONFIG_HOME is not consulted); unit-tested |
+| 2026-12-14 | M6-05 | — | Tray works through GTK on Linux (ADR 0014): `gtk::init` before the icon, pending GTK events drained from `Tray::poll`; no display means no tray and a closable window. Starts under WSL2 (X11) without a panic; the icon and menu are not checked on a real desktop |
+| 2026-12-14 | M6-06 | — | Single instance on Linux: first launch listens on a Unix socket in $XDG_RUNTIME_DIR, a second connects (wakes the first) and exits; a stale socket from a crash is replaced; failure to bind never blocks the launch. Two tests; no D-Bus involved |

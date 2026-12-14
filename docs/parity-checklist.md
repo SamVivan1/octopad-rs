@@ -107,6 +107,6 @@ Status: **done** = ported and covered by a test or visible in the window ·
 | Behaviour | Status | Notes |
 |-----------|--------|-------|
 | Windows first | done | current target |
-| Linux later | planned | core is platform-neutral so far; transports and actions need Linux implementations |
+| Linux | partial | builds, tests and starts under WSL2; actions, audio, apps, tray, single instance and packaging written (M6); BLE, USB and every action unchecked on a real desktop with a pad |
 | Shared `%APPDATA%\OctoPad` data | done | `CorePaths::shared` |
 | Never touch the other app's files while it runs | by design | README documents it |

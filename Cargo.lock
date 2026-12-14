@@ -5382,6 +5382,7 @@ name = "octopad-app"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "gtk",
  "octopad-core",
  "raw-window-handle",
  "serde",

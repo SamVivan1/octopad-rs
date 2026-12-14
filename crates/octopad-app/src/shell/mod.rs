@@ -4,6 +4,8 @@
 #[cfg(not(windows))]
 mod fallback;
 pub mod single;
+#[cfg(unix)]
+mod unix;
 #[cfg(windows)]
 mod windows;
 

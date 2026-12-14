@@ -1,20 +1,5 @@
-//! Fallbacks until the Linux shell lands (M6): every launch is "first" and the
-//! window is minimised instead of hidden.
-
-use std::sync::mpsc::channel;
-
-use super::single::{Guard, Role};
-
-pub struct Held;
-
-/// Every launch is "first".
-pub fn acquire(_name: &str) -> Role {
-    let (_sender, wake) = channel();
-    Role::First {
-        guard: Guard(Held),
-        wake,
-    }
-}
+//! Showing and hiding the window where no native shell code exists: hiding
+//! minimises it, since there is no portable "hide to the tray" in GPUI.
 
 pub fn set_visible(window: &gpui_kit::Window, visible: bool) {
     if !visible {
