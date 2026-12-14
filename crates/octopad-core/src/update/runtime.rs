@@ -109,6 +109,9 @@ pub struct UpdateRuntime {
     installer: Arc<dyn AppInstaller>,
     keys: Vec<(String, Vec<u8>)>,
     feed_url: String,
+    /// The firmware feed: its firmware entry replaces the one in `feed_url`.
+    firmware_keys: Vec<(String, Vec<u8>)>,
+    firmware_feed_url: Option<String>,
     app_keys: Vec<(String, Vec<u8>)>,
     app_feed_url: String,
     current_version: String,
@@ -164,6 +167,9 @@ struct Job {
     installer: Arc<dyn AppInstaller>,
     keys: Vec<(String, Vec<u8>)>,
     feed_url: String,
+    /// The firmware feed: its firmware entry replaces the one in `feed_url`.
+    firmware_keys: Vec<(String, Vec<u8>)>,
+    firmware_feed_url: Option<String>,
     app_keys: Vec<(String, Vec<u8>)>,
     app_feed_url: String,
     current_version: String,
@@ -236,7 +242,15 @@ impl Job {
     fn check(&self) {
         self.emit("checking", "Checking for updates", 0.0);
         match feed::load_with(&*self.http, &self.keys, &self.feed_url) {
-            Ok(manifest) => {
+            Ok(mut manifest) => {
+                // A missing or unreadable firmware feed only means no firmware
+                // is offered.
+                if let Some(url) = &self.firmware_feed_url {
+                    manifest.firmware =
+                        feed::load_firmware_with(&*self.http, &self.firmware_keys, url)
+                            .ok()
+                            .and_then(|fw| fw.firmware);
+                }
                 // A missing or unreadable Rust feed (nothing released yet, no
                 // network for that host) only means no app update.
                 let app_manifest = if self.app_feed_url == self.feed_url {
@@ -508,8 +522,12 @@ impl UpdateRuntime {
             paths,
             http,
             installer,
-            keys: super::keys::app_public_keys(),
-            feed_url: feed::FEED_URL.into(),
+            // The Rust feed carries the installers; firmware comes from its
+            // own repository's feed.
+            keys: super::keys::rust_app_public_keys(),
+            feed_url: feed::RUST_FEED_URL.into(),
+            firmware_keys: super::keys::firmware_public_keys(),
+            firmware_feed_url: Some(feed::FIRMWARE_FEED_URL.into()),
             app_keys: super::keys::rust_app_public_keys(),
             app_feed_url: feed::RUST_FEED_URL.into(),
             current_version,
@@ -542,6 +560,8 @@ impl UpdateRuntime {
     ) -> Self {
         self.keys = keys;
         self.feed_url = url.into();
+        // Fixtures carry their firmware in the one feed.
+        self.firmware_feed_url = None;
         // One fixture feed stands for both.
         self.app_keys = self.keys.clone();
         self.app_feed_url = self.feed_url.clone();
@@ -553,6 +573,13 @@ impl UpdateRuntime {
 
     /// Tests give the app feed its own key and address.
     #[cfg(test)]
+    /// Fixtures: read firmware from a separate feed.
+    pub fn with_firmware_feed(mut self, keys: Vec<(String, Vec<u8>)>, url: &str) -> Self {
+        self.firmware_keys = keys;
+        self.firmware_feed_url = Some(url.into());
+        self
+    }
+
     pub fn with_app_feed(mut self, keys: Vec<(String, Vec<u8>)>, url: &str) -> Self {
         self.app_keys = keys;
         self.app_feed_url = url.into();
@@ -583,6 +610,8 @@ impl UpdateRuntime {
             installer: self.installer.clone(),
             keys: self.keys.clone(),
             feed_url: self.feed_url.clone(),
+            firmware_keys: self.firmware_keys.clone(),
+            firmware_feed_url: self.firmware_feed_url.clone(),
             app_keys: self.app_keys.clone(),
             app_feed_url: self.app_feed_url.clone(),
             current_version: self.current_version.clone(),

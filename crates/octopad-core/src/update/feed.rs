@@ -14,6 +14,9 @@ pub const SIGNATURE_URL: &str =
 /// The Rust app's own feed: app installers only, signed with `rust-app-2026`.
 pub const RUST_FEED_URL: &str =
     "https://github.com/SamVivan1/octopad-rs/releases/latest/download/latest.json";
+/// Where the firmware is released (its own repository).
+pub const FIRMWARE_FEED_URL: &str =
+    "https://github.com/SamVivan1/octopad-firmware/releases/latest/download/firmware.json";
 pub const USER_AGENT: &str = "OctoPad-Updater";
 const TIMEOUT: Duration = Duration::from_secs(15);
 const LIMIT: usize = 65536;
@@ -66,6 +69,17 @@ pub fn load_with(
     let body = fetch(http, feed_url)?;
     let signature = fetch(http, &format!("{feed_url}.sig"))?;
     manifest::parse(&body, &signature, keys).map_err(|error| FeedError(error.0))
+}
+
+/// Download `firmware.json` and its signature and verify them against `keys`.
+pub fn load_firmware_with(
+    http: &dyn Http,
+    keys: &[(String, Vec<u8>)],
+    feed_url: &str,
+) -> Result<Manifest, FeedError> {
+    let body = fetch(http, feed_url)?;
+    let signature = fetch(http, &format!("{feed_url}.sig"))?;
+    manifest::parse_firmware(&body, &signature, keys).map_err(|error| FeedError(error.0))
 }
 
 /// The production feed with the embedded keys.

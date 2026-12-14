@@ -143,6 +143,29 @@ pub fn parse(
     signature: &[u8],
     keys: &[(String, Vec<u8>)],
 ) -> Result<Manifest, ManifestError> {
+    parse_document(data, signature, keys, true)
+}
+
+/// The firmware repository's `firmware.json`: the same document without
+/// installers, and with a firmware entry.
+pub fn parse_firmware(
+    data: &[u8],
+    signature: &[u8],
+    keys: &[(String, Vec<u8>)],
+) -> Result<Manifest, ManifestError> {
+    let manifest = parse_document(data, signature, keys, false)?;
+    if manifest.firmware.is_none() {
+        return Err(invalid("firmware"));
+    }
+    Ok(manifest)
+}
+
+fn parse_document(
+    data: &[u8],
+    signature: &[u8],
+    keys: &[(String, Vec<u8>)],
+    with_app: bool,
+) -> Result<Manifest, ManifestError> {
     let signers: Vec<&str> = keys
         .iter()
         .filter(|(_, public)| signed_by(data, signature, public))
@@ -168,10 +191,14 @@ pub fn parse(
         Some(id) if signers.contains(&id) => id.to_string(),
         _ => return Err(invalid("key_id")),
     };
-    let app = doc
-        .get("app")
-        .and_then(Value::as_object)
-        .ok_or_else(|| invalid("app"))?;
+    let empty = serde_json::Map::new();
+    let app = if with_app {
+        doc.get("app")
+            .and_then(Value::as_object)
+            .ok_or_else(|| invalid("app"))?
+    } else {
+        &empty
+    };
     let firmware_doc = doc.get("firmware").filter(|v| !v.is_null());
     Ok(Manifest {
         key_id,
@@ -268,6 +295,21 @@ mod tests {
         let firmware = manifest.firmware.unwrap();
         assert_eq!(firmware.version, "0.9.0");
         assert_eq!(firmware.signature, [0, 1, 2]);
+    }
+
+    #[test]
+    fn the_firmware_feed_needs_a_firmware_entry_but_no_installers() {
+        let mut doc = document("app-test");
+        doc.as_object_mut().unwrap().remove("app");
+        let (signer, data, sig) = signed(&doc);
+        let manifest = parse_firmware(&data, &sig, &[signer.public()]).unwrap();
+        assert!(manifest.app.is_empty());
+        assert_eq!(manifest.firmware.unwrap().version, "0.9.0");
+        // The app feed still insists on installers.
+        assert!(parse(&data, &sig, &[signer.public()]).is_err());
+        doc["firmware"] = serde_json::Value::Null;
+        let (signer, data, sig) = signed(&doc);
+        assert!(parse_firmware(&data, &sig, &[signer.public()]).is_err());
     }
 
     #[test]
