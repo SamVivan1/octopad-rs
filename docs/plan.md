@@ -26,13 +26,15 @@ work.
 | M4 | Home Assistant | Buttons can drive HA | Config, connection status, entities, services and webhooks work |
 | M5 | Updates | The app can update itself and the pad | Signed feed, app update, firmware OTA over USB and BLE |
 | M6 | Linux | Same app on Linux | Transports, actions, tray and packaging verified on Linux |
+| M7 | Modular core | `core.rs` split, one platform seam, core builds for Linux | Handlers in modules, no `cfg` in the engine, `fallback` platform, Linux `cargo check` passes; prerequisite of M6 |
 
 Files: [`milestones/M1-transports.md`](milestones/M1-transports.md),
 [`M2-actions.md`](milestones/M2-actions.md),
 [`M3-editor-apps-tray.md`](milestones/M3-editor-apps-tray.md),
 [`M4-home-assistant.md`](milestones/M4-home-assistant.md),
 [`M5-updates.md`](milestones/M5-updates.md),
-[`M6-linux.md`](milestones/M6-linux.md).
+[`M6-linux.md`](milestones/M6-linux.md),
+[`M7-modular-core.md`](milestones/M7-modular-core.md).
 
 ## Ordering and dependencies
 
@@ -42,8 +44,10 @@ M0 ──► M1 ──┬─► M2 ──┐
             └─► M3 ────┤
                  ▲     │
                  └─ M4 ┘
-M1 ────────────────────► M6
+M1 ──► M7 ─────────────► M6
 ```
+- M7 is a refactor with no user-visible change. It is numbered last but should
+  land before M6, and preferably before M4 and M5 add more to `AppState`.
 
 - M1 before M2: actions are worthless until presses arrive.
 - M3's action editor needs M2's kind list to be final; the app picker needs M3's

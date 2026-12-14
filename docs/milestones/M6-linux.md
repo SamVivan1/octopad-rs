@@ -2,7 +2,9 @@
 
 **Goal:** the same app on Linux, with the same behaviour, packaging and checks.
 
-**Depends on:** M1–M5 (their platform seams must hold). Linux is the test of
+**Depends on:** M1–M5 (their platform seams must hold) and
+[M7](M7-modular-core.md), which creates the `platform::create()` entry point
+and the `fallback` platform this milestone fills in. Linux is the test of
 whether the split was done properly: if porting needs changes outside the
 `platform` modules, that is a design bug to fix, not to work around.
 
