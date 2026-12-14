@@ -98,7 +98,7 @@ Status: **done** = ported and covered by a test or visible in the window ·
 |-----------|--------|-------|
 | Signed feed and manifest verification | done | same feed, key and refusals as Python (M5-01) |
 | App update download and install | done | checksummed download, silent Inno install, app quits (M5-03); portable replace not ported |
-| Firmware OTA over USB (espflash) | partial | esptool with the Python arguments, fake-tested; not run on a real pad (M5-04) |
+| Firmware OTA over USB (esptool) | done | run on a real pad: same-version recovery flash with esptool 5.7.0 (M8-09) |
 | Firmware OTA over BLE | done | run on a real pad, 2.9.0 to 2.9.2 over Bluetooth (M8-09); chunk cap 512, not Python's 514 |
 | Version comparison, dev builds | done | `semver` + ported tests |
 
