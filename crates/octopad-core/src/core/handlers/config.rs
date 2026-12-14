@@ -114,6 +114,8 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
             Ok(()) => {
                 state.mark_saved();
                 events.push(Event::toast(Level::Success, "Configuration saved"));
+                // The pad types from its own copy of the keymap.
+                events.extend(state.auto_sync(std::time::Instant::now()));
             }
             Err(error) => events.push(Event::failed(error.to_string())),
         },

@@ -178,3 +178,16 @@ fn the_app_opts_in_to_padtype_only_when_offered_and_not_yet_on() {
     );
     assert_eq!(wire.lock().unwrap().len(), sent);
 }
+
+#[test]
+fn the_keymap_is_copied_to_the_pad_after_connecting() {
+    let (mut state, wire) = connected_state();
+    pump(&mut state, Instant::now(), 4000);
+    let sent = wire.lock().unwrap().clone();
+    assert!(
+        sent.first().is_some_and(|l| l.starts_with("ACTCLR")),
+        "{sent:?}"
+    );
+    assert!(sent.iter().any(|l| l.starts_with("ACT2:")));
+    assert_eq!(sent.last().map(String::as_str), Some("ACTSAVE"));
+}

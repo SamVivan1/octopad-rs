@@ -136,6 +136,8 @@ impl AppState {
                 Level::Info,
                 format!("The pad is now on Host {host}"),
             ));
+            // Each host has its own keymap on the pad.
+            events.extend(self.auto_sync(Instant::now()));
         } else if let Some(name) = line
             .trim_start()
             .get(..8)
@@ -191,6 +193,16 @@ impl AppState {
         self.sync = None;
         self.pad_synced = Some(false);
         Event::failed(format!("Action sync stopped: {reason}"))
+    }
+
+    /// Copy the action table to the pad when a USB link is up and no copy is
+    /// already running. Quiet otherwise: this is automatic, not a click.
+    pub(super) fn auto_sync(&mut self, now: Instant) -> Vec<Event> {
+        if self.serial.connected && self.sync.is_none() {
+            self.start_sync(now)
+        } else {
+            Vec::new()
+        }
     }
 
     pub(super) fn start_sync(&mut self, now: Instant) -> Vec<Event> {
@@ -357,6 +369,9 @@ impl AppState {
             for line in [timing.as_str(), link, crate::protocol::INFO] {
                 events.extend(self.send_line(line).ok());
             }
+            // A keymap on the pad is what lets it type by itself (a locked
+            // session, no app): copy it on every connect, like the Python app.
+            events.extend(self.auto_sync(now));
         }
         events
     }
