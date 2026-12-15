@@ -222,15 +222,14 @@ impl Job {
                 m.app.contains_key(self.platform) && newer(&m.version, &self.current_version)
             })
             .map(|m| m.version.clone());
-        let pad = shared
-            .pad_version
-            .clone()
-            .unwrap_or_else(|| self.current_version.clone());
-        let firmware = manifest
-            .firmware
-            .as_ref()
-            .filter(|fw| newer(&fw.version, &pad))
-            .map(|fw| fw.version.clone());
+        let pad = shared.pad_version.as_ref();
+        let firmware = pad.and_then(|pad| {
+            manifest
+                .firmware
+                .as_ref()
+                .filter(|fw| newer(&fw.version, pad))
+                .map(|fw| fw.version.clone())
+        });
         let available = app.is_some() || firmware.is_some();
         shared.state.app_version = app.clone();
         shared.state.firmware_version = firmware;
@@ -816,7 +815,7 @@ mod tests {
                 "octopad-upd-two-{}-{with_rust_feed}",
                 std::process::id()
             ));
-            UpdateRuntime::new(
+            let mut rt = UpdateRuntime::new(
                 CorePaths::at(root),
                 http,
                 Arc::new(Recorder(Mutex::new(Vec::new()), false)),
@@ -827,7 +826,11 @@ mod tests {
                 "https://example.test/py/latest.json",
                 "rust-windows",
             )
-            .with_app_feed(vec![rust.public()], "https://example.test/rs/latest.json")
+            .with_app_feed(vec![rust.public()], "https://example.test/rs/latest.json");
+            // This test is about which feed may update the app, not about the
+            // pad: give the pad an old firmware so the feed's entry is offered.
+            rt.set_pad_version(Some("0.1.0".into()));
+            rt
         };
 
         // The Python feed offers app 9.0.0 for "windows" and firmware; neither
@@ -956,7 +959,7 @@ mod tests {
         assert_eq!(state.app_version.as_deref(), Some("1.2.0"));
         assert_eq!(
             state.firmware_version, None,
-            "no pad version yet, current 1.0.0 > 0.9.0"
+            "no pad version reported yet, so no firmware is offered"
         );
         assert_eq!(
             state.notes_url.as_deref(),
@@ -1000,6 +1003,24 @@ mod tests {
             r.rt.state().message,
             "could not reach the update feed: dns error"
         );
+    }
+
+    #[test]
+    fn firmware_is_not_offered_until_the_pad_reports_a_version() {
+        // The app version says nothing about the pad: a feed carrying a newer
+        // firmware must not look like an update for a pad never heard from.
+        // 0.1.x vs 2.10.1 is the case the installed app hit.
+        let mut r = rig("0.1.0", "0.1.0", false, false);
+        r.rt.check();
+        settle(&mut r.rt, &["idle", "available"]);
+        let state = r.rt.state();
+        assert_eq!(
+            (state.phase.as_str(), state.firmware_version.as_deref()),
+            ("idle", None),
+            "{}",
+            state.message
+        );
+        assert!(state.headline().is_none(), "no toast without a pad version");
     }
 
     #[test]

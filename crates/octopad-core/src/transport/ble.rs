@@ -16,9 +16,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use futures::StreamExt;
 use uuid::{Uuid, uuid};
 
-use crate::protocol::{parse_button_event, parse_hello};
-
-use super::framing::{LineFramer, encode_line};
+use super::framing::encode_line;
 
 pub const SERVICE: Uuid = uuid!("6f63746f-7061-4430-8001-000000000001");
 pub const TX: Uuid = uuid!("6f63746f-7061-4430-8001-000000000002");
@@ -68,38 +66,18 @@ pub fn pick_chars(found: &[(Uuid, CharPropFlags)]) -> Option<Chars> {
     None
 }
 
-/// Notifications may arrive without a trailing newline; a pending fragment that
-/// already parses as a known line counts as complete.
-#[derive(Default)]
-pub struct NotifyAssembler {
-    framer: LineFramer,
-    pending: Vec<u8>,
-}
-
-impl NotifyAssembler {
-    pub fn push(&mut self, bytes: &[u8]) -> Vec<String> {
-        let mut out = Vec::new();
-        for &byte in bytes {
-            if byte == b'\n' {
-                self.framer.push(&self.pending);
-                self.framer.push(b"\n");
-                self.pending.clear();
-            } else if byte != 0 {
-                self.pending.push(byte);
-            }
-        }
-        while let Some(line) = self.framer.pop() {
-            out.push(line);
-        }
-        if !self.pending.is_empty() {
-            let text = String::from_utf8_lossy(&self.pending).trim().to_string();
-            if parse_button_event(&text).is_some() || parse_hello(&text).is_some() {
-                out.push(text);
-                self.pending.clear();
-            }
-        }
-        out
-    }
+/// One `TX` notification is one complete reply: the firmware answers USB with
+/// `Serial.println` but BLE with `bleSend`, which adds no newline. A peer that
+/// does delimit lines with `\n` (or sends several at once) is split too.
+pub fn notification_lines(bytes: &[u8]) -> Vec<String> {
+    // Trailing `\x00` bytes from a GATT read are not part of the line.
+    let clean: Vec<u8> = bytes.iter().copied().filter(|byte| *byte != 0).collect();
+    String::from_utf8_lossy(&clean)
+        .split('\n')
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -363,19 +341,14 @@ async fn session(
     let notify_char = by_uuid(&all, chars.notify).ok_or("BLE service missing")?;
     let write_char = by_uuid(&all, chars.write).ok_or("BLE service missing")?;
 
-    let mut assembler = NotifyAssembler::default();
     // Output cached on the pad from before we connected.
     if notify_char.properties.contains(CharPropFlags::READ)
         && let Ok(raw) = peripheral.read(&notify_char).await
     {
-        for line in assembler.push(&raw) {
-            let _ = events.send(BleEvent::Backlog(line));
-        }
-        for line in assembler.push(b"\n") {
+        for line in notification_lines(&raw) {
             let _ = events.send(BleEvent::Backlog(line));
         }
     }
-    assembler = NotifyAssembler::default();
 
     let mut stream = peripheral
         .notifications()
@@ -408,7 +381,7 @@ async fn session(
             }
             note = stream.next() => match note {
                 Some(note) if note.uuid == chars.notify => {
-                    for line in assembler.push(&note.value) {
+                    for line in notification_lines(&note.value) {
                         let _ = events.send(BleEvent::Line(line));
                     }
                 }
@@ -678,26 +651,21 @@ mod tests {
     }
 
     #[test]
-    fn notifications_split_on_newline_and_reassemble() {
-        let mut a = NotifyAssembler::default();
-        assert!(a.push(b"[DESKTOP] Button 2 -> DOU").is_empty());
+    fn a_notification_is_one_complete_reply_even_without_a_newline() {
+        let info = "INFO:name=Pad,mode=DESKTOP,link=BLE,host=1,hosts=2,proto=2,app=1,version=2.10.1,caps=padtype,capson=";
+        assert_eq!(notification_lines(info.as_bytes()), [info]);
         assert_eq!(
-            a.push(
-                b"BLE
-"
-            ),
-            ["[DESKTOP] Button 2 -> DOUBLE"]
-        );
-        assert_eq!(
-            a.push(b"HELLO:OCTOPAD:Pad:v2.9.0\0"),
-            ["HELLO:OCTOPAD:Pad:v2.9.0"]
+            notification_lines(b"HELLO:OCTOPAD:Pad:v2.10.1\0\0"),
+            ["HELLO:OCTOPAD:Pad:v2.10.1"]
         );
     }
 
     #[test]
-    fn newline_less_press_is_complete_when_it_parses() {
-        let mut a = NotifyAssembler::default();
-        assert_eq!(a.push(b"[HA] Button 1 -> HOLD"), ["[HA] Button 1 -> HOLD"]);
-        assert!(a.push(b"noise without meaning").is_empty());
+    fn newlines_inside_one_notification_are_still_split() {
+        assert_eq!(
+            notification_lines(b"TIMING:OK:25,250,450\n[HA] Button 1 -> HOLD\n"),
+            ["TIMING:OK:25,250,450", "[HA] Button 1 -> HOLD"]
+        );
+        assert!(notification_lines(b"\0\0").is_empty());
     }
 }

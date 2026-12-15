@@ -84,6 +84,9 @@ they will fight over `COMx`.
 - [x] The pad's cached lines are read on connect (no missing hello).
 - [x] Disconnect from the OS → app reconnects within ~3–15 s. *(M1-10: link dropped by moving the pad to host 1 and back; reconnected in 4.6 s; a real OS toggle was not tried)*
 - [x] `TIMING:…` and `INFO` are written on every connect.
+- [ ] Cable out, Bluetooth only → Settings and the Updates page show the pad's
+      firmware version, and the `INFO` reply appears in the Console (the
+      firmware sends BLE replies with no trailing newline).
 
 ### Both links
 
@@ -116,6 +119,8 @@ they will fight over `COMx`.
 - [ ] App update installs and the new version reports itself.
 - [ ] OTA over USB flashes the pad; pad re-identifies afterwards.
 - [ ] OTA over BLE flashes the pad; a dropped link is reported clearly.
+- [ ] Pad already on the newest firmware, cable out → the Updates page says
+      "up to date", with no badge and no toast.
 
 ## Fixtures
 

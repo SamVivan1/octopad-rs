@@ -179,6 +179,16 @@ This is pure logic with no I/O, which is why the ported test set from
   fallback exposes the standard NUS pair instead (`6e400003` notify,
   `6e400002` write). Both Python apps already do this, so the Rust transports
   must as well — the names are the trap, not the UUIDs.
+- **BLE lines are framed by notification.** The firmware's BLE replies carry no
+  trailing newline (`bleSend` vs `Serial.println`), so the Rust transport treats
+  one `TX` notification as one complete line. The Python app accumulates bytes
+  and matches a regex of known prefixes; the Rust version has no state to get
+  stuck in. A notification that does contain `\n` is still split.
+- **The pad's version is never guessed.** An offer is made only against the
+  version the pad actually reported. The Python updater falls back to the app's
+  own version; that silently works while the app is 2.x and breaks for the
+  Rust app's 0.1.x, where firmware 2.10.1 always looked newer. An unknown pad
+  version means "connect the pad to check", not "update available".
 - **The core is synchronous.** One worker thread, blocking channels, no async
   runtime yet. Transports in M1 add threads; if a transport needs async, it
   gets its own runtime inside its module, not in the UI.

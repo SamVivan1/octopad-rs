@@ -1480,6 +1480,22 @@ impl OctoPadApp {
             Some(v) => format!("v{v} available"),
             None => "up to date".to_string(),
         };
+        // A pad that has not reported a version is not "up to date" — it is a
+        // pad we have not heard from yet.
+        let pad_firmware = match self.snapshot.device.firmware_version.clone() {
+            Some(version) => version,
+            None if self.snapshot.serial.connected || self.snapshot.ble.connected => {
+                "not reported yet".to_string()
+            }
+            None => "connect the pad".to_string(),
+        };
+        let firmware_update = match &updates.firmware_version {
+            Some(v) => format!("v{v} available"),
+            None if self.snapshot.device.firmware_version.is_none() => {
+                "connect the pad to check".to_string()
+            }
+            None => "up to date".to_string(),
+        };
         let mut actions = h_flex().gap_2().child(self.action_button(
             "check-updates",
             "Check for updates",
@@ -1538,15 +1554,8 @@ impl OctoPadApp {
                 card(&p)
                     .child(row("Application", format!("v{}", self.snapshot.app_version)))
                     .child(row("App update", offered(&updates.app_version)))
-                    .child(row(
-                        "Pad firmware",
-                        self.snapshot
-                            .device
-                            .firmware_version
-                            .clone()
-                            .unwrap_or_else(|| "not connected".into()),
-                    ))
-                    .child(row("Firmware update", offered(&updates.firmware_version)))
+                    .child(row("Pad firmware", pad_firmware))
+                    .child(row("Firmware update", firmware_update))
                     .child(
                         h_flex()
                             .gap_2()

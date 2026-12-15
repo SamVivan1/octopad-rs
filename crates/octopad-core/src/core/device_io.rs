@@ -52,7 +52,15 @@ impl AppState {
                 BleEvent::Sent(line) => {
                     events.push(Event::console(Direction::Out, format!("[TX-BLE] {line}")));
                 }
-                BleEvent::Backlog(line) => events.push(info_console(format!("[BLE cache] {line}"))),
+                BleEvent::Backlog(line) => {
+                    // The cached TX value is the pad's greeting from before we
+                    // subscribed. Only its identity is safe to use; a cached
+                    // press must never run.
+                    if let Some(hello) = crate::protocol::parse_hello(&line) {
+                        self.learn_hello(hello);
+                    }
+                    events.push(info_console(format!("[BLE cache] {line}")));
+                }
             }
         }
         if sync_link {
@@ -62,6 +70,12 @@ impl AppState {
             events.extend(self.send_line(line).ok());
         }
         events
+    }
+
+    /// The identity line is the one thing a cached BLE line may teach us.
+    fn learn_hello(&mut self, hello: crate::protocol::Hello) {
+        self.device.name = Some(hello.name);
+        self.device.firmware_version = Some(hello.version).filter(|v| !v.is_empty());
     }
 
     /// One line from the pad, on any link: show it, and learn from it.
@@ -86,10 +100,7 @@ impl AppState {
             self.note_pad_mode(mode);
         } else if upper.starts_with("HELLO:") {
             match crate::protocol::parse_hello(&line) {
-                Some(hello) => {
-                    self.device.name = Some(hello.name);
-                    self.device.firmware_version = Some(hello.version).filter(|v| !v.is_empty());
-                }
+                Some(hello) => self.learn_hello(hello),
                 None => events.push(info_console(
                     "[REJECTED] that device does not identify as an OctoPad",
                 )),

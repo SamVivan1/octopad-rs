@@ -67,6 +67,18 @@ that returns no UUIDs falls back to a name match. On connect:
 
 Reconnect delay starts at 3 s and doubles to a 15 s ceiling.
 
+### Framing over Bluetooth
+
+The firmware answers USB with `Serial.println` but Bluetooth with a bare
+`bleSend`, so a `TX` notification carries a complete reply **without** a
+trailing newline. Treat one notification as one line: strip trailing `\x00`
+from a GATT read and split on `\n` only when the payload contains one (a peer
+that does delimit, or sends several replies at once). Do not wait for a
+newline that never comes, and do not join fragments across notifications —
+the firmware sets the whole value and calls `notify()` once per reply. This
+relies on the negotiated MTU carrying a whole reply (Windows negotiates 517 on
+the test machines; `INFO` is under 200 bytes).
+
 ### Both links at once
 
 The pad replies on **both** transports (`respond()` writes to serial and BLE),
