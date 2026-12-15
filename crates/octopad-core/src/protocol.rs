@@ -57,6 +57,8 @@ pub struct Hello {
 pub struct Info {
     pub name: String,
     pub version: String,
+    /// The layer the pad is on (`mode=DESKTOP|HA`).
+    pub mode: Option<ModeId>,
     /// 1-based host slot.
     pub host: Option<u8>,
     pub proto: Option<u8>,
@@ -94,6 +96,7 @@ pub fn parse_info(line: &str) -> Option<Info> {
         };
         let value = value.trim();
         match key.trim() {
+            "mode" => info.mode = parse_mode_name(value),
             "host" => info.host = value.parse().ok(),
             "proto" => info.proto = value.parse().ok(),
             "app" => info.app = Some(value == "1"),
@@ -107,6 +110,23 @@ pub fn parse_info(line: &str) -> Option<Info> {
         }
     }
     Some(info)
+}
+
+/// `DESKTOP`, `HA`, `HOME ASSISTANT` or `HOME_ASSISTANT` (any case).
+fn parse_mode_name(value: &str) -> Option<ModeId> {
+    match value.trim().to_ascii_uppercase().as_str() {
+        "DESKTOP" => Some(ModeId::Desktop),
+        "HA" | "HOME ASSISTANT" | "HOME_ASSISTANT" => Some(ModeId::Ha),
+        _ => None,
+    }
+}
+
+/// The layer the pad announces after a switch: `MODE: DESKTOP` or
+/// `MODE: HOME ASSISTANT`. `MODE:ERR` and other lines give `None`.
+pub fn parse_mode_line(line: &str) -> Option<ModeId> {
+    let line = line.trim();
+    let head = line.get(..5).filter(|p| p.eq_ignore_ascii_case("MODE:"))?;
+    parse_mode_name(&line[head.len()..])
 }
 
 fn split_caps(value: &str) -> Vec<String> {

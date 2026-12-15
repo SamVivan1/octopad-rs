@@ -189,5 +189,7 @@ fn the_keymap_is_copied_to_the_pad_after_connecting() {
         "{sent:?}"
     );
     assert!(sent.iter().any(|l| l.starts_with("ACT2:")));
-    assert_eq!(sent.last().map(String::as_str), Some("ACTSAVE"));
+    // The background `INFO` poll keeps ticking once the upload is over.
+    let upload: Vec<&String> = sent.iter().filter(|l| *l != "INFO").collect();
+    assert_eq!(upload.last().map(|l| l.as_str()), Some("ACTSAVE"));
 }

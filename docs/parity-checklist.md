@@ -56,6 +56,7 @@ Status: **done** = ported and covered by a test or visible in the window ·
 | Link arbitration and duplicate suppression | done | `LinkManager` + ported tests; wired to real presses and verified on a pad (M1-06) |
 | Release / reconnect USB | done | `ReleaseUsb`/`ReconnectUsb`/`Quit` close or reopen the port; verified on a real pad (M1-03) |
 | Presses from the pad update mode/LED state | done (no pad check) | M2 |
+| A pad press lights its key; the pad's layer shows and the layer tab follows it | done (no pad check) | M8-14 |
 | Switch host over the link | done | `SwitchHost` writes `HOST:n`, `HOST:OK` updates the snapshot (M1-07) |
 | Rename the device over the link | done | `RenameDevice` writes `NAME:`, `NAME:OK` updates the snapshot (M1-07) |
 | Sync the action table to the pad | done | paced `ACTCLR` + 48 `ACT2` + `ACTSAVE`, waits for `ACTSAVED`, aborts on `ACT:ERR` (M1-08) |

@@ -113,6 +113,10 @@ pub enum Command {
     SetTheme {
         theme: crate::snapshot::ThemePref,
     },
+    /// Make the editor's layer tab follow the layer the pad is on.
+    SetFollowPad {
+        follow: bool,
+    },
     SetLinkConnected {
         link: TransportLink,
         connected: bool,
@@ -194,6 +198,7 @@ impl Command {
             Self::ExportProfileFile { .. } => "exportProfileFile",
             Self::SetInputLink { .. } => "setInputLink",
             Self::SetTheme { .. } => "setTheme",
+            Self::SetFollowPad { .. } => "setFollowPad",
             Self::SetLinkConnected { .. } => "setLinkConnected",
             Self::SetHostSlot { .. } => "setHostSlot",
             Self::SwitchHost { .. } => "switchHost",

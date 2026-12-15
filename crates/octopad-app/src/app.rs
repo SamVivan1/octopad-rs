@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -24,6 +24,17 @@ use octopad_core::{
 use crate::pages::Page;
 use crate::theme::{Palette, palette};
 use crate::tray::{Tray, TrayAction};
+
+/// How long a key stays lit after the pad's key went down.
+const FLASH_FOR: Duration = Duration::from_millis(180);
+
+/// A key the pad just pressed. Presentation only: the press itself is
+/// `snapshot.last_press`; this remembers when we first saw it.
+struct PressFlash {
+    mode: u8,
+    index: u8,
+    at: Instant,
+}
 
 /// What waits for the answer to "you have unsaved changes".
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +61,9 @@ impl Pending {
 pub struct OctoPadApp {
     core: Core,
     pub(crate) snapshot: Arc<Snapshot>,
+    /// The latest pad press this window has already lit.
+    seen_press: u64,
+    flash: Option<PressFlash>,
     pub(crate) page: Page,
     pub(crate) sidebar_collapsed: bool,
     pub(crate) console: Vec<(Direction, String)>,
@@ -214,6 +228,8 @@ impl OctoPadApp {
 
         Self {
             core,
+            seen_press: snapshot.last_press.map_or(0, |press| press.seq),
+            flash: None,
             snapshot,
             page: Page::Buttons,
             sidebar_collapsed: false,
@@ -529,6 +545,39 @@ impl OctoPadApp {
         .detach();
     }
 
+    /// A new press arrived: light its key, and repaint once it should go out.
+    fn light_pressed_key(&mut self, cx: &mut Context<Self>) {
+        let Some(press) = self.snapshot.last_press else {
+            return;
+        };
+        if press.seq == self.seen_press {
+            return;
+        }
+        self.seen_press = press.seq;
+        self.flash = Some(PressFlash {
+            mode: press.mode.index() as u8,
+            index: press.index,
+            at: Instant::now(),
+        });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(FLASH_FOR + Duration::from_millis(20))
+                .await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    /// Whether the pad's key `index` was pressed a moment ago, on the layer
+    /// the window is showing.
+    pub(crate) fn key_lit(&self, index: usize) -> bool {
+        self.flash.as_ref().is_some_and(|flash| {
+            flash.mode == self.snapshot.mode_index
+                && flash.index as usize == index
+                && flash.at.elapsed() < FLASH_FOR
+        })
+    }
+
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
             Update::Snapshot(snapshot) => {
@@ -536,6 +585,7 @@ impl OctoPadApp {
                     tray.sync(&snapshot);
                 }
                 self.snapshot = snapshot;
+                self.light_pressed_key(cx);
                 if !self.snapshot.dirty
                     && let Some(pending) = self.saving_for.take()
                 {

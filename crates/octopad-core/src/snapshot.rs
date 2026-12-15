@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::actions::AudioOutput;
-use crate::config::{Button, Config};
+use crate::config::{Button, Config, ModeId, Trigger};
 use crate::link::LinkStatus;
 
 /// How the window picks light or dark. A preference only: the colours belong
@@ -62,6 +62,21 @@ pub struct DeviceState {
     pub app_attached: Option<bool>,
     /// `[debounce, click, hold]` in ms, as the pad confirmed them (`TIMING:OK`).
     pub timing: Option<[u32; 3]>,
+    /// The layer the pad is on, learned from `INFO`, `MODE:` lines and the
+    /// prefix of every press. `None` until the pad has said.
+    pub pad_mode: Option<ModeId>,
+}
+
+/// The latest physical press that passed link arbitration. `seq` grows by one
+/// per press, so a window can tell two presses of the same key apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PadPress {
+    pub seq: u64,
+    pub mode: ModeId,
+    /// Zero-based button index.
+    pub index: u8,
+    pub trigger: Trigger,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -187,6 +202,10 @@ pub struct Snapshot {
     pub ha: HaState,
     pub updates: UpdateState,
     pub theme: ThemePref,
+    /// The editor's layer tab follows the layer the pad is on.
+    pub follow_pad: bool,
+    /// The latest physical press, for the window to flash a key.
+    pub last_press: Option<PadPress>,
 }
 
 impl Default for Snapshot {
@@ -217,6 +236,8 @@ impl Default for Snapshot {
             ha: HaState::default(),
             updates: UpdateState::default(),
             theme: ThemePref::default(),
+            follow_pad: true,
+            last_press: None,
         }
     }
 }

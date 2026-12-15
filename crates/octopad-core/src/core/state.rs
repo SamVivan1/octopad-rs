@@ -57,6 +57,15 @@ pub(super) struct AppState {
     pub(super) ble_io: Option<BleHandle>,
     pub(super) ble_initial: Arc<Mutex<Vec<String>>>,
     pub(super) theme: crate::snapshot::ThemePref,
+    /// The layer tab follows the layer the pad is on.
+    pub(super) follow_pad: bool,
+    /// The latest accepted press and how many there have been.
+    pub(super) last_press: Option<crate::snapshot::PadPress>,
+    /// When `INFO` was last asked for by the background poll.
+    pub(super) last_info_poll: Option<Instant>,
+    /// An `INFO` line before this is the answer to the poll: keep it out of
+    /// the console.
+    pub(super) silent_info_until: Option<Instant>,
     /// Where a press's action list goes; the runner thread executes it.
     pub(super) jobs: Option<Sender<Job>>,
     /// Jobs decided during this step; sent only after the step's events are
@@ -131,6 +140,7 @@ impl AppState {
         );
 
         let theme = storage::load_theme(&paths);
+        let follow_pad = storage::load_follow_pad(&paths);
         Self {
             paths,
             app_version,
@@ -153,6 +163,10 @@ impl AppState {
             ble_io: None,
             ble_initial: Arc::new(Mutex::new(Vec::new())),
             theme,
+            follow_pad,
+            last_press: None,
+            last_info_poll: None,
+            silent_info_until: None,
             jobs: None,
             pending_jobs: Vec::new(),
             audio_outputs: Vec::new(),
@@ -181,6 +195,23 @@ impl AppState {
     }
 
     /// Finished Home Assistant calls; true in `changed` when a snapshot differs.
+    /// The pad told us which layer it is on. Remember it, and move the layer
+    /// tab along while the user wants that.
+    pub(super) fn note_pad_mode(&mut self, mode: crate::config::ModeId) {
+        self.device.pad_mode = Some(mode);
+        self.follow_pad_mode();
+    }
+
+    /// Put the layer tab on the pad's layer when following.
+    pub(super) fn follow_pad_mode(&mut self) {
+        let Some(mode) = self.device.pad_mode.filter(|_| self.follow_pad) else {
+            return;
+        };
+        let index = mode.index().min(self.config.modes.len().saturating_sub(1));
+        self.mode_index = index as u8;
+        self.config.active_mode_index = index as u8;
+    }
+
     pub(super) fn poll_ha(&mut self, now: Instant) -> (Vec<Event>, bool) {
         let events = self.ha_rt.poll(now);
         (events, self.ha_rt.take_changed())
@@ -277,6 +308,8 @@ impl AppState {
             ha: self.ha_rt.state().clone(),
             updates: self.update_rt.state(),
             theme: self.theme,
+            follow_pad: self.follow_pad,
+            last_press: self.last_press,
         }
     }
 
@@ -337,7 +370,8 @@ impl AppState {
             | Command::ExportProfileFile { .. }
             | Command::ExportProfile
             | Command::SetInputLink { .. }
-            | Command::SetTheme { .. } => handlers::config::handle(self, command),
+            | Command::SetTheme { .. }
+            | Command::SetFollowPad { .. } => handlers::config::handle(self, command),
             Command::ApplyBuiltInPreset { .. }
             | Command::SavePreset { .. }
             | Command::ApplyUserPreset { .. }

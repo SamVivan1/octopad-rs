@@ -7,7 +7,12 @@ use crate::snapshot::{DeviceState, TransportState};
 use crate::transport::ble::BleEvent;
 use crate::transport::manager::SerialEvent;
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How often the background poll asks the pad for `INFO`.
+const INFO_POLL_EVERY: Duration = Duration::from_secs(3);
+/// How long after a poll an `INFO` line is its answer and stays out of the console.
+const INFO_ANSWER_WINDOW: Duration = Duration::from_secs(1);
 
 use super::state::{ActionSync, AppState, SAVE_TIMEOUT, SYNC_GAP};
 
@@ -61,12 +66,24 @@ impl AppState {
 
     /// One line from the pad, on any link: show it, and learn from it.
     pub(super) fn on_line(&mut self, link: TransportLink, line: String) -> Vec<Event> {
-        let mut events = vec![Event::console(Direction::In, line.clone())];
         let upper = line.trim_start().to_ascii_uppercase();
+        let polled = upper.starts_with("INFO:")
+            && self
+                .silent_info_until
+                .is_some_and(|until| Instant::now() < until);
+        let mut events = Vec::new();
+        if !polled {
+            events.push(Event::console(Direction::In, line.clone()));
+        }
 
         if let Some(press) = crate::protocol::parse_button_event(&line) {
             let pad_typed = crate::protocol::is_pad_typed(&line);
+            // The prefix is the layer the pad was on when the key went down,
+            // so it is the freshest word on the layer, whoever hears the press.
+            self.note_pad_mode(press.mode);
             events.extend(self.on_press(link, press, pad_typed));
+        } else if let Some(mode) = crate::protocol::parse_mode_line(&line) {
+            self.note_pad_mode(mode);
         } else if upper.starts_with("HELLO:") {
             match crate::protocol::parse_hello(&line) {
                 Some(hello) => {
@@ -78,11 +95,15 @@ impl AppState {
                 )),
             }
         } else if let Some(info) = crate::protocol::parse_info(&line) {
+            let before = (self.device.clone(), self.mode_index);
             if !info.name.is_empty() {
                 self.device.name = Some(info.name);
             }
             if !info.version.is_empty() {
                 self.device.firmware_version = Some(info.version);
+            }
+            if let Some(mode) = info.mode {
+                self.note_pad_mode(mode);
             }
             self.device.active_host = info.host.or(self.device.active_host);
             self.device.protocol_version = info.proto.or(self.device.protocol_version);
@@ -100,6 +121,11 @@ impl AppState {
                     self.send_line(&crate::protocol::caps_command(crate::protocol::CAP_PADTYPE))
                         .ok(),
                 );
+            }
+            // A quiet poll answer is shown only when it taught us something;
+            // the line also tells the worker to publish a new snapshot.
+            if polled && before != (self.device.clone(), self.mode_index) {
+                events.insert(0, Event::console(Direction::In, line.clone()));
             }
         } else if let Some(timing) = crate::protocol::parse_timing_reply(&line) {
             self.device.timing = Some(timing);
@@ -289,6 +315,12 @@ impl AppState {
         if !self.links.allows(link, &press) {
             return vec![info_console(format!("[IGNORED] {what}: duplicate"))];
         }
+        self.last_press = Some(crate::snapshot::PadPress {
+            seq: self.last_press.map_or(1, |last| last.seq + 1),
+            mode: press.mode,
+            index: press.index,
+            trigger: press.trigger,
+        });
         let events = vec![
             info_console(format!(
                 "[PRESS] {what}{}",
@@ -306,6 +338,31 @@ impl AppState {
         events
     }
 
+    /// Ask the pad for `INFO` now and then, silently: its reply carries the
+    /// layer, so a missed `MODE:` line or a press nobody forwarded (the pad
+    /// forwards nothing while it cannot hear an app) cannot leave the window
+    /// on the wrong layer for long. Never during an action upload or an update.
+    pub(super) fn poll_pad_info(&mut self, now: Instant) {
+        if !(self.serial.connected || self.ble.connected)
+            || self.sync.is_some()
+            || self.update_rt.is_busy()
+        {
+            self.last_info_poll = None;
+            return;
+        }
+        // Connecting already asks for `INFO`; the first poll is one period on.
+        let Some(last) = self.last_info_poll else {
+            self.last_info_poll = Some(now);
+            return;
+        };
+        if now.duration_since(last) >= INFO_POLL_EVERY {
+            self.last_info_poll = Some(now);
+            if self.send_line(crate::protocol::INFO).is_ok() {
+                self.silent_info_until = Some(Instant::now() + INFO_ANSWER_WINDOW);
+            }
+        }
+    }
+
     pub(super) fn forget_device_if_unplugged(&mut self) {
         if !self.serial.connected && !self.ble.connected {
             self.device = DeviceState::default();
@@ -315,6 +372,7 @@ impl AppState {
     pub(super) fn poll_serial(&mut self, now: Instant) -> Vec<Event> {
         let mut events = self.poll_ble();
         self.tick_sync(now, &mut events);
+        self.poll_pad_info(now);
         let Some(manager) = self.serial_io.as_mut() else {
             return events;
         };

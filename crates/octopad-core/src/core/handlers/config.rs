@@ -26,6 +26,19 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
     match command {
         Command::SetMode { index } => {
             let index = (index as usize).min(state.config.modes.len().saturating_sub(1));
+            // Picking a tab other than the pad's layer means "let me edit
+            // that one": stop following so the next press does not undo it.
+            if state.follow_pad
+                && state
+                    .device
+                    .pad_mode
+                    .is_some_and(|mode| mode.index() != index)
+            {
+                state.follow_pad = false;
+                if let Err(error) = storage::save_follow_pad(&state.paths, false) {
+                    events.push(Event::failed(error.to_string()));
+                }
+            }
             state.mode_index = index as u8;
             state.config.active_mode_index = index as u8;
         }
@@ -191,6 +204,13 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
             if let Err(error) = storage::save_theme(&state.paths, theme) {
                 events.push(Event::failed(error.to_string()));
             }
+        }
+        Command::SetFollowPad { follow } => {
+            state.follow_pad = follow;
+            if let Err(error) = storage::save_follow_pad(&state.paths, follow) {
+                events.push(Event::failed(error.to_string()));
+            }
+            state.follow_pad_mode();
         }
         _ => unreachable!("apply() routes only this group here"),
     }

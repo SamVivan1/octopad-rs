@@ -7,6 +7,7 @@ mod hardware;
 mod home_assistant;
 mod lifecycle;
 mod links;
+mod pad_state;
 mod presets;
 mod presses;
 mod profiles;

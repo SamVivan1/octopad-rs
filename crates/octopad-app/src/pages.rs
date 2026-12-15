@@ -10,7 +10,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::{
-    Action, Command, Direction, InputLinkPolicy, Level, ThemePref, TimingField, Trigger,
+    Action, Command, Direction, InputLinkPolicy, Level, ModeId, ThemePref, TimingField, Trigger,
 };
 
 use crate::app::{OctoPadApp, WhenExt, pill, title_case};
@@ -113,6 +113,28 @@ impl OctoPadApp {
                     }))
                     .children(["Desktop", "Home Assistant"]),
             )
+            .children(self.snapshot.device.pad_mode.map(|mode| {
+                // The layer the pad itself is on, which the tab may not show.
+                let label = match mode {
+                    ModeId::Desktop => "Pad: Desktop",
+                    ModeId::Ha => "Pad: Home Assistant",
+                };
+                pill(&p, p.ok, label)
+            }))
+            .child(self.small_button(
+                "follow-pad",
+                if self.snapshot.follow_pad {
+                    "Follow pad: on"
+                } else {
+                    "Follow pad: off"
+                },
+                cx,
+                |app, cx| {
+                    let follow = !app.snapshot.follow_pad;
+                    app.send(Command::SetFollowPad { follow });
+                    cx.notify();
+                },
+            ))
             .child(div().flex_1())
             .child(muted_text(
                 &p,
@@ -160,6 +182,7 @@ impl OctoPadApp {
     fn key_card(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
         let selected = self.snapshot.selected_button as usize == index;
+        let lit = self.key_lit(index);
         let button = self
             .snapshot
             .config
@@ -223,6 +246,20 @@ impl OctoPadApp {
             .border_1()
             .border_color(rgb(0xffffff))
             .shadow(resting)
+            // The pad's own key went down: the cap sinks and glows briefly.
+            .when(lit, |this| {
+                let glow: Hsla = rgb(p.ok).into();
+                this.top(px(4.)).shadow(vec![
+                    edge(1.),
+                    BoxShadow {
+                        color: Hsla { a: 0.7, ..glow },
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: px(22.),
+                        spread_radius: px(3.),
+                        inset: false,
+                    },
+                ])
+            })
             .cursor_pointer()
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             // The cap travels down when pressed.

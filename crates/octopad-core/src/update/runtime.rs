@@ -612,6 +612,12 @@ impl UpdateRuntime {
         lock(&self.shared).state.clone()
     }
 
+    /// A check, download or install is running; the pad link is not ours to
+    /// chatter on.
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
+    }
+
     pub fn take_changed(&self) -> bool {
         self.changed.swap(false, Ordering::SeqCst)
     }

@@ -136,6 +136,15 @@ Press handling on the app side:
 4. turn the trigger into the action list of the active profile (falling back to
    the firmware's own replay when the app is not connected).
 
+Which layer the pad is on (`device.pad_mode`) comes from three places, newest
+word wins: the `[DESKTOP]` / `[HA]` prefix of any press (firmware 2.10 toggles
+on B1 *before* it writes the line, so the prefix is the new layer), a
+`MODE: DESKTOP` / `MODE: HOME ASSISTANT` line, and `mode=` in `INFO`. B1 double
+and hold are not forwarded to the app, and a pad that hears no app forwards
+nothing, so the app also sends `INFO` every 3 s while a link is up (never
+during an action upload or an update) and keeps the answer out of the console
+unless it changed something.
+
 ## Standalone action table
 
 The pad can act without the app. It stores one table per host (2), each with a

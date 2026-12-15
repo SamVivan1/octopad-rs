@@ -77,9 +77,33 @@ pub fn load_theme(paths: &CorePaths) -> crate::snapshot::ThemePref {
 }
 
 pub fn save_theme(paths: &CorePaths, theme: crate::snapshot::ThemePref) -> Result<(), CoreError> {
-    let text = serde_json::json!({ "theme": theme.as_str() }).to_string();
+    save_ui_value(paths, "theme", serde_json::json!(theme.as_str()))
+}
+
+/// Whether the editor's layer tab follows the pad; on unless the user turned
+/// it off.
+pub fn load_follow_pad(paths: &CorePaths) -> bool {
+    std::fs::read_to_string(paths.ui_file())
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.get("followPad")?.as_bool())
+        .unwrap_or(true)
+}
+
+pub fn save_follow_pad(paths: &CorePaths, follow: bool) -> Result<(), CoreError> {
+    save_ui_value(paths, "followPad", serde_json::json!(follow))
+}
+
+/// Set one key of `ui.json`, keeping the others.
+fn save_ui_value(paths: &CorePaths, key: &str, value: serde_json::Value) -> Result<(), CoreError> {
+    let mut object = std::fs::read_to_string(paths.ui_file())
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    object[key] = value;
     let _ = std::fs::create_dir_all(&paths.data_dir);
-    std::fs::write(paths.ui_file(), text).map_err(|error| CoreError::Io {
+    std::fs::write(paths.ui_file(), object.to_string()).map_err(|error| CoreError::Io {
         path: paths.ui_file(),
         source: error,
     })
