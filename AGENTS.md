@@ -1,4 +1,4 @@
-# Working on OctoPad (Rust)
+# Working on OctoPad
 
 This file is for anyone — human or agent — changing this repository. Read it
 before the first edit, then read the milestone you are working on in

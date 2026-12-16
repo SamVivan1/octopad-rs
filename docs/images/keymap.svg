@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 360" width="780" height="360" role="img" aria-labelledby="t d">
+  <title id="t">OctoPad default keymap</title>
+  <desc id="d">Eight keys in a 4 by 2 grid with their GPIO pins and default Desktop Mode actions.</desc>
+  <style>
+    .chassis { fill: #1f2430; }
+    .key { fill: #2d3445; stroke: #4a5570; stroke-width: 2; }
+    .key-sys { fill: #3b3a5c; stroke: #7c7bd1; stroke-width: 2; }
+    .id { font: 700 20px sans-serif; fill: #f2f4f8; }
+    .pin { font: 500 13px monospace; fill: #9aa4bd; }
+    .act { font: 500 15px sans-serif; fill: #e6ebf5; }
+    .small { font: 500 13px sans-serif; fill: #c3cbe0; }
+  </style>
+  <rect class="chassis" x="8" y="8" width="764" height="344" rx="28"/>
+
+  <!-- Row 1 -->
+  <rect class="key-sys" x="40" y="40" width="160" height="120" rx="14"/>
+  <text class="id" x="56" y="70">B1</text>
+  <text class="pin" x="184" y="70" text-anchor="end">GPIO 20</text>
+  <text class="act" x="56" y="122">Toggle layer</text>
+  <text class="small" x="56" y="144">Hold: switch host</text>
+
+  <rect class="key" x="220" y="40" width="160" height="120" rx="14"/>
+  <text class="id" x="236" y="70">B2</text>
+  <text class="pin" x="364" y="70" text-anchor="end">GPIO 9</text>
+  <text class="act" x="236" y="122">Open terminal</text>
+
+  <rect class="key" x="400" y="40" width="160" height="120" rx="14"/>
+  <text class="id" x="416" y="70">B3</text>
+  <text class="pin" x="544" y="70" text-anchor="end">GPIO 2</text>
+  <text class="act" x="416" y="122">Screenshot</text>
+  <text class="small" x="416" y="144">Area select</text>
+
+  <rect class="key" x="580" y="40" width="160" height="120" rx="14"/>
+  <text class="id" x="596" y="70">B4</text>
+  <text class="pin" x="724" y="70" text-anchor="end">GPIO 1</text>
+  <text class="act" x="596" y="122">Mic mute</text>
+  <text class="small" x="596" y="144">Desktop app only</text>
+
+  <!-- Row 2 -->
+  <rect class="key" x="40" y="200" width="160" height="120" rx="14"/>
+  <text class="id" x="56" y="230">B5</text>
+  <text class="pin" x="184" y="230" text-anchor="end">GPIO 21</text>
+  <text class="act" x="56" y="282">Volume up</text>
+  <text class="small" x="56" y="304">+5%</text>
+
+  <rect class="key" x="220" y="200" width="160" height="120" rx="14"/>
+  <text class="id" x="236" y="230">B6</text>
+  <text class="pin" x="364" y="230" text-anchor="end">GPIO 10</text>
+  <text class="act" x="236" y="282">Volume down</text>
+  <text class="small" x="236" y="304">-5%</text>
+
+  <rect class="key" x="400" y="200" width="160" height="120" rx="14"/>
+  <text class="id" x="416" y="230">B7</text>
+  <text class="pin" x="544" y="230" text-anchor="end">GPIO 3</text>
+  <text class="act" x="416" y="282">Lock session</text>
+
+  <rect class="key" x="580" y="200" width="160" height="120" rx="14"/>
+  <text class="id" x="596" y="230">B8</text>
+  <text class="pin" x="724" y="230" text-anchor="end">GPIO 0</text>
+  <text class="act" x="596" y="282">Macro keys</text>
+  <text class="small" x="596" y="304">1x Ctrl+Alt+Shift+8</text>
+  <text class="small" x="596" y="322">2x +U · hold +J</text>
+</svg>
