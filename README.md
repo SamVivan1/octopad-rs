@@ -32,6 +32,20 @@
 
 ---
 
+## Demo
+
+<p align="center">
+  <a href="docs/media/octopad-demo.mp4">
+    <img src="docs/media/octopad-demo-poster.jpg" alt="OctoPad demo video: the pad, its keymap, the two layers, Home Assistant, standalone mode and updates (82 s, click to play)" width="860">
+  </a>
+</p>
+
+<p align="center">
+  <sub>82 s walkthrough: hardware, 24 action slots, default keymap, two layers, Home Assistant, press path, profiles, standalone mode, signed updates. <a href="docs/media/octopad-demo.mp4">Play the video</a> (2560x1440, 28 MB).</sub>
+</p>
+
+---
+
 ## Why OctoPad
 
 - **Three triggers per key.** Each of the 8 keys can run a different action on a single click, a double click and a long press: 24 slots in total.
