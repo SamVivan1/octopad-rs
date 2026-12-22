@@ -1,5 +1,6 @@
 //! Editing the profile: buttons, actions, timings, save, reset, import and export.
 
+use crate::actions::runner::Job;
 use crate::command::{Command, TimingField};
 use crate::config::{self, Action, TriggerSlot};
 use crate::event::{Event, Level};
@@ -7,17 +8,12 @@ use crate::storage::{self};
 
 use crate::core::state::AppState;
 
+/// Seconds between "Try it" and the keys of a text or shortcut action.
+const TEST_TYPING_DELAY: u32 = 3;
+
 pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Event> {
     let mut events = Vec::new();
-    if matches!(
-        command,
-        Command::SetLabel { .. }
-            | Command::SetAction { .. }
-            | Command::AddAction { .. }
-            | Command::RemoveAction { .. }
-            | Command::MoveAction { .. }
-    ) && state.selected_button as usize == config::RESERVED_BUTTON
-    {
+    if command.edits_buttons() && state.selected_button as usize == config::RESERVED_BUTTON {
         events.push(Event::failed(
             "Button B1 controls the pad (layer, host) and cannot be changed",
         ));
@@ -111,6 +107,34 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
             }
             state.refresh_dirty();
         }
+        Command::Undo => state.undo(),
+        Command::TestAction { trigger, index } => {
+            let action = state
+                .button_mut()
+                .and_then(|button| button.actions(trigger).get(index).cloned())
+                .unwrap_or_else(Action::none);
+            if action.is_none() || !action.is_ready() {
+                events.push(Event::failed("This action is not set up yet"));
+                return events;
+            }
+            let mut actions = Vec::new();
+            // Keys go to the window in front, and right now that is ours.
+            if action.is("text") || action.is("shortcut") {
+                actions.push(Action::new("delay").with("seconds", TEST_TYPING_DELAY));
+                events.push(Event::toast(
+                    Level::Info,
+                    format!(
+                        "Click the window that should get the keys: they come in \
+                         {TEST_TYPING_DELAY} seconds"
+                    ),
+                ));
+            }
+            actions.push(action);
+            state.pending_jobs.push(Job {
+                label: "Test".into(),
+                actions,
+            });
+        }
         Command::SetTiming { field, value } => {
             let (label, range) = match field {
                 TimingField::DebounceMs => ("Debounce", 0..=200),
@@ -152,6 +176,7 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
             state.config.host_slot = slot;
             state.active_preset = None;
             state.mode_index = 0;
+            state.forget_undo();
             state.refresh_dirty();
             events.push(Event::toast(Level::Info, "Factory configuration loaded"));
         }

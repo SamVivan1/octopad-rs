@@ -43,6 +43,9 @@ pub(super) struct AppState {
     pub(super) mode_index: u8,
     pub(super) selected_button: u8,
     pub(super) dirty: bool,
+    pub(super) undo: Vec<UndoStep>,
+    /// What the newest undo step is about, while more of the same joins it.
+    pub(super) undo_group: Option<String>,
     pub(super) active_preset: Option<String>,
     pub(super) user_presets: Vec<String>,
     pub(super) links: Arc<LinkManager>,
@@ -82,6 +85,30 @@ pub(super) struct AppState {
     /// The stored profile of the active user preset, read once, so "modified"
     /// does not touch the disk on every snapshot.
     pub(super) preset_cache: std::cell::RefCell<Option<(String, serde_json::Value)>>,
+}
+
+/// How many edits can be taken back.
+const UNDO_LIMIT: usize = 50;
+
+/// The buttons as they were before an edit, and where the edit was made.
+pub(super) struct UndoStep {
+    modes: Vec<crate::config::Mode>,
+    mode_index: u8,
+    selected_button: u8,
+}
+
+/// Edits to the same thing in a row (typing) are one undo step. `None`: this
+/// command always is a step of its own.
+fn undo_group(command: &Command) -> Option<String> {
+    match command {
+        Command::SetLabel { .. } => Some("label".into()),
+        Command::SetAction {
+            trigger,
+            index,
+            action,
+        } => Some(format!("{}:{index}:{}", trigger.as_str(), action.kind)),
+        _ => None,
+    }
 }
 
 /// The parts of a profile a preset stores: no preset name, host slot or mode.
@@ -149,6 +176,8 @@ impl AppState {
             mode_index,
             selected_button: 0,
             dirty: false,
+            undo: Vec::new(),
+            undo_group: None,
             active_preset,
             user_presets,
             links,
@@ -282,6 +311,7 @@ impl AppState {
             selected_button: self.selected_button,
             active_button,
             dirty: self.dirty,
+            can_undo: !self.undo.is_empty(),
             active_preset: self.active_preset.clone(),
             preset_modified: self.preset_modified(),
             user_presets: self.user_presets.clone(),
@@ -332,6 +362,7 @@ impl AppState {
     pub(super) fn replace_config(&mut self, mut config: Config, source: &str) {
         config.host_slot = self.config.host_slot;
         self.config = config;
+        self.forget_undo();
         self.refresh_dirty();
         let _ = source;
     }
@@ -353,7 +384,51 @@ impl AppState {
         }
     }
 
+    /// The steps belong to the profile that was just replaced.
+    pub(super) fn forget_undo(&mut self) {
+        self.undo.clear();
+        self.undo_group = None;
+    }
+
+    /// Take back the newest step. Only the buttons: timings are already on the
+    /// pad, and links and host slots are not edits.
+    pub(super) fn undo(&mut self) {
+        let Some(step) = self.undo.pop() else {
+            return;
+        };
+        self.config.modes = step.modes;
+        self.mode_index = step.mode_index;
+        self.config.active_mode_index = step.mode_index;
+        self.selected_button = step.selected_button;
+        self.undo_group = None;
+    }
+
     pub(super) fn apply(&mut self, command: Command) -> Vec<Event> {
+        if !command.edits_buttons() {
+            // Selecting, saving and the rest end a run of typing.
+            self.undo_group = None;
+            return self.dispatch(command);
+        }
+        let group = undo_group(&command);
+        let before = UndoStep {
+            modes: self.config.modes.clone(),
+            mode_index: self.mode_index,
+            selected_button: self.selected_button,
+        };
+        let events = self.dispatch(command);
+        if self.config.modes != before.modes {
+            if group.is_none() || self.undo_group != group {
+                self.undo.push(before);
+                if self.undo.len() > UNDO_LIMIT {
+                    self.undo.remove(0);
+                }
+            }
+            self.undo_group = group;
+        }
+        events
+    }
+
+    fn dispatch(&mut self, command: Command) -> Vec<Event> {
         let events = match command {
             Command::SetMode { .. }
             | Command::SelectButton { .. }
@@ -362,6 +437,8 @@ impl AppState {
             | Command::AddAction { .. }
             | Command::RemoveAction { .. }
             | Command::MoveAction { .. }
+            | Command::Undo
+            | Command::TestAction { .. }
             | Command::SetTiming { .. }
             | Command::Save
             | Command::ResetToDefault

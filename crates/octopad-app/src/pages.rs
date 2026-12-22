@@ -562,15 +562,39 @@ impl OctoPadApp {
                     .when(open, |row| {
                         row.child(self.action_form(trigger, index, action, window, cx))
                             .child(
-                                h_flex().child(
-                                    Button::new(id("kind"))
-                                        .link()
-                                        .xsmall()
-                                        .label("Change to another action…")
-                                        .on_click(cx.listener(move |app, _, window, cx| {
-                                            app.pick_kind(trigger, index, window, cx);
-                                        })),
-                                ),
+                                h_flex()
+                                    .gap_3()
+                                    // The pad and the order of a list are not
+                                    // something to try from here.
+                                    .when(
+                                        !matches!(action.kind.as_str(), "delay" | "mode_toggle"),
+                                        |row| {
+                                            row.child(
+                                                Button::new(id("try"))
+                                                    .outline()
+                                                    .xsmall()
+                                                    .label("Try it")
+                                                    .tooltip("Run this action now, without the pad")
+                                                    .disabled(!action.is_ready())
+                                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                                        app.send(Command::TestAction {
+                                                            trigger,
+                                                            index,
+                                                        });
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                        },
+                                    )
+                                    .child(
+                                        Button::new(id("kind"))
+                                            .link()
+                                            .xsmall()
+                                            .label("Change to another action…")
+                                            .on_click(cx.listener(move |app, _, window, cx| {
+                                                app.pick_kind(trigger, index, window, cx);
+                                            })),
+                                    ),
                             )
                     }),
             )

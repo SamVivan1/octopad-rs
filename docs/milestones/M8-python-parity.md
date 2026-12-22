@@ -27,6 +27,7 @@ checked: "builds and starts" is not parity.
 | M8-16 | done | claude | 2026-12-22 | Record a shortcut by pressing it | "Record shortcut" in the Keyboard Shortcut form fills modifiers and key from the next press; Esc cancels; a key no shortcut can hold is refused with a message; tests for the key names and the press |
 | M8-17 | done | claude | 2026-12-22 | New actions start empty | a chosen kind has nothing filled in and says "Not set up yet"; tests for every kind |
 | M8-18 | done | claude | 2026-12-22 | Choose and edit actions in the row | a searchable, grouped list replaces the 13-entry dropdown; a set-up action is one line until it is opened; searches reset with the key; tests for the list |
+| M8-19 | done | claude | 2026-12-22 | Try an action, undo an edit | `TestAction` runs the unsaved action; `Undo` takes back button edits; tests for both |
 
 ## Not parity, on purpose
 
@@ -36,6 +37,7 @@ checked: "builds and starts" is not parity.
   new and listed in M8-11.
 - The Python editor has no shortcut recorder; "Record shortcut" is new (M8-16).
 - The Python editor fills a new action with a sample; here it starts empty (M8-17).
+- The Python editor has no undo and no way to try an action; both are new (M8-19).
 
 ## Log
 
@@ -77,3 +79,4 @@ checked: "builds and starts" is not parity.
 | 2026-12-22 | M8-16 | claude | `intercept_keystrokes` takes the press before the window's own bindings, so Ctrl+S is recorded and does not save. GPUI on Windows reports Shift+1 as `!` without Shift; `keys::key_from_press` undoes that for the US digit row only, so Shift+digit can record the wrong digit on another layout. Windows handles most Win combinations before the window sees them, so the form says to click Win afterwards. Checked in a dev build on Windows with real key presses: Ctrl+S, Ctrl+Shift+1, Tab, `-` (refused), Esc, and starting with the Key field focused. Not checked: Linux, a key held down until it repeats. |
 | 2026-12-22 | M8-17 | claude | `default_action` filled in samples (a `msg *` command, Ctrl+Alt+Shift+A, mute the microphone), and Save would have made them real. They are empty now; `Action::is_ready` names the field each kind cannot run without. Existing profiles are not changed. |
 | 2026-12-22 | M8-18 | claude | The list shows in the row itself and an empty trigger opens on it, so a new action takes one click less. Typed ids and paths sit behind "Advanced". Searches, open forms and field text belonged to the window, so they followed the user to the next key; `follow_target` now resets them, and the trigger tab, when the layer or key changes. "Toggle Mode" is no longer offered because the pad ignores it; profiles that have it keep it. |
+| 2026-12-22 | M8-19 | claude | Text and shortcuts go to the window in front, which is OctoPad itself while testing, so "Try it" waits 3 seconds for those two. Typing in one field is one undo step. Undo restores the buttons only: timings are already on the pad. A reset, import or preset clears the steps. There is no redo. |

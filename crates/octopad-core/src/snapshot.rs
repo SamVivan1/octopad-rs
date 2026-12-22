@@ -180,6 +180,8 @@ pub struct Snapshot {
     /// The button being edited (copy of `config` at that position).
     pub active_button: Button,
     pub dirty: bool,
+    /// There is a change to the buttons that [`crate::Command::Undo`] takes back.
+    pub can_undo: bool,
     pub active_preset: Option<String>,
     /// The buttons differ from the stored active preset.
     pub preset_modified: bool,
@@ -220,6 +222,7 @@ impl Default for Snapshot {
             selected_button: 0,
             active_button,
             dirty: false,
+            can_undo: false,
             active_preset: None,
             preset_modified: false,
             user_presets: Vec::new(),

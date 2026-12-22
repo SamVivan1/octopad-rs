@@ -15,7 +15,9 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::{ActiveTheme as _, IconName, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, IconName, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::*;
 use octopad_core::{
     Command, Core, CoreOptions, Direction, Event, Level, Snapshot, ThemePref, Trigger, Update,
@@ -922,6 +924,7 @@ impl OctoPadApp {
             )
             .child(div().flex_1())
             .child(self.pills(cx))
+            .child(self.undo_button(cx))
             .child(self.save_button(cx))
             .child(self.window_lights(window, cx))
     }
@@ -1059,6 +1062,19 @@ impl OctoPadApp {
                     }))
             });
         div().occlude().child(button)
+    }
+
+    fn undo_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        Button::new("undo")
+            .occlude()
+            .ghost()
+            .icon(IconName::Undo2)
+            .tooltip("Undo the last change to the buttons (Ctrl+Z)")
+            .disabled(!self.snapshot.can_undo)
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.send(Command::Undo);
+                cx.notify();
+            }))
     }
 
     fn save_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1238,6 +1254,10 @@ impl Render for OctoPadApp {
                 if keys.key == "s" && keys.modifiers.control && !event.is_held && app.snapshot.dirty
                 {
                     app.send(Command::Save);
+                }
+                // A text field takes Ctrl+Z for its own text first.
+                if keys.key == "z" && keys.modifiers.control && app.snapshot.can_undo {
+                    app.send(Command::Undo);
                 }
             }))
             .child(self.title_bar(window, cx))

@@ -1,6 +1,7 @@
 //! Core tests: setting up actions.
 
 use super::common::*;
+use crate::TimingField;
 use crate::config::{self, Action};
 use crate::core::*;
 
@@ -39,4 +40,108 @@ fn an_action_is_ready_once_its_one_required_field_is_there() {
     assert!(ready("home_assistant", "entityId", "light.a".into()));
     // A kind from a newer build is not ours to judge.
     assert!(Action::new("from_the_future").is_ready());
+}
+
+fn single(state: &AppState) -> Vec<Action> {
+    state.snapshot().active_button.actions(Trigger::Single)
+}
+
+fn text(value: &str) -> Action {
+    Action::new("text").with("text", value)
+}
+
+fn set(state: &mut AppState, action: Action) {
+    state.apply(Command::SetAction {
+        trigger: Trigger::Single,
+        index: 0,
+        action,
+    });
+}
+
+#[test]
+fn undo_takes_back_one_edit_at_a_time_and_goes_to_where_it_was() {
+    let mut state = state();
+    assert!(!state.snapshot().can_undo);
+    state.apply(Command::SelectButton { index: 1 });
+    let before = single(&state);
+    // Typing in one field is one step, however many letters.
+    for typed in ["h", "he", "hey"] {
+        set(&mut state, text(typed));
+    }
+    state.apply(Command::RemoveAction {
+        trigger: Trigger::Single,
+        index: 0,
+    });
+    assert!(single(&state)[0].is_none());
+
+    state.apply(Command::SelectButton { index: 5 });
+    state.apply(Command::Undo);
+    let snapshot = state.snapshot();
+    assert_eq!(snapshot.selected_button, 1, "show what changed");
+    assert_eq!(single(&state)[0].str_field("text"), "hey");
+    state.apply(Command::Undo);
+    assert_eq!(single(&state), before);
+    assert!(!state.snapshot().can_undo);
+    assert!(!state.snapshot().dirty);
+}
+
+#[test]
+fn undo_leaves_timings_alone_and_forgets_a_replaced_profile() {
+    let mut state = state();
+    state.apply(Command::SelectButton { index: 1 });
+    set(&mut state, text("a"));
+    state.apply(Command::SetTiming {
+        field: TimingField::DebounceMs,
+        value: 40,
+    });
+    state.apply(Command::Undo);
+    // The pad already has the timing: taking it back here would hide that.
+    assert_eq!(state.snapshot().config.debounce_ms, 40);
+
+    set(&mut state, text("b"));
+    state.apply(Command::ResetToDefault);
+    assert!(!state.snapshot().can_undo);
+}
+
+#[test]
+fn an_edit_that_changes_nothing_is_not_an_undo_step() {
+    let mut state = state();
+    state.apply(Command::SelectButton { index: 1 });
+    state.apply(Command::MoveAction {
+        trigger: Trigger::Single,
+        index: 0,
+        delta: -1,
+    });
+    assert!(!state.snapshot().can_undo);
+}
+
+#[test]
+fn trying_an_action_runs_the_unsaved_one_once() {
+    let mut state = state();
+    let jobs = jobs_channel(&mut state);
+    state.apply(Command::SelectButton { index: 1 });
+    set(&mut state, Action::new("media").with("mediaKey", "MUTE"));
+    let try_it = Command::TestAction {
+        trigger: Trigger::Single,
+        index: 0,
+    };
+    state.apply(try_it.clone());
+    state.flush_jobs();
+    let job = jobs.try_recv().expect("a job");
+    assert_eq!(job.actions.len(), 1);
+    assert_eq!(job.actions[0].str_field("mediaKey"), "MUTE");
+
+    // Keys go to the window in front, which is ours: leave time to change it.
+    set(&mut state, text("hi"));
+    state.apply(try_it.clone());
+    state.flush_jobs();
+    let job = jobs.try_recv().expect("a job");
+    assert_eq!(job.actions[0].kind, "delay");
+    assert_eq!(job.actions[1].str_field("text"), "hi");
+
+    set(&mut state, config::default_action("text"));
+    let events = state.apply(try_it);
+    assert!(failed(&events).is_some_and(|m| m.contains("not set up")));
+    state.flush_jobs();
+    assert!(jobs.try_recv().is_err());
 }

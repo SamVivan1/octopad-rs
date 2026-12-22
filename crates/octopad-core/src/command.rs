@@ -68,6 +68,13 @@ pub enum Command {
         index: usize,
         delta: i32,
     },
+    /// Take back the last change to the buttons.
+    Undo,
+    /// Run one action of the selected button now, saved or not.
+    TestAction {
+        trigger: Trigger,
+        index: usize,
+    },
     SetTiming {
         field: TimingField,
         value: u32,
@@ -175,6 +182,18 @@ pub enum Command {
 }
 
 impl Command {
+    /// Whether this changes the buttons as an edit that can be taken back.
+    pub fn edits_buttons(&self) -> bool {
+        matches!(
+            self,
+            Self::SetLabel { .. }
+                | Self::SetAction { .. }
+                | Self::AddAction { .. }
+                | Self::RemoveAction { .. }
+                | Self::MoveAction { .. }
+        )
+    }
+
     /// A stable name for logging, without the payload.
     pub fn name(&self) -> &'static str {
         match self {
@@ -185,6 +204,8 @@ impl Command {
             Self::AddAction { .. } => "addAction",
             Self::RemoveAction { .. } => "removeAction",
             Self::MoveAction { .. } => "moveAction",
+            Self::Undo => "undo",
+            Self::TestAction { .. } => "testAction",
             Self::SetTiming { .. } => "setTiming",
             Self::Save => "save",
             Self::ResetToDefault => "resetToDefault",
