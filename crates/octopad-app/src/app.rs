@@ -1178,15 +1178,8 @@ impl OctoPadApp {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
         let collapsed = self.sidebar_collapsed;
-        let entries = [
-            (Page::Buttons, "Buttons", IconName::LayoutDashboard),
-            (Page::Console, "Console", IconName::SquareTerminal),
-            (Page::Profiles, "Profiles", IconName::Folder),
-            (Page::Settings, "Settings", IconName::Settings),
-            (Page::Updates, "Updates", IconName::ArrowDown),
-        ];
         let pending = self.snapshot.updates.pending_count();
-        let menu = SidebarMenu::new().children(entries.map(|(page, label, icon)| {
+        let menu = SidebarMenu::new().children(PAGES.map(|(page, label, icon)| {
             let item = SidebarMenuItem::new(label)
                 .icon(icon)
                 .active(self.page == page);
@@ -1231,6 +1224,33 @@ impl OctoPadApp {
                     },
                 )),
             )
+    }
+}
+
+/// The pages in the order of the sidebar and of Ctrl+1, Ctrl+2, ...
+const PAGES: [(Page, &str, IconName); 5] = [
+    (Page::Buttons, "Buttons", IconName::LayoutDashboard),
+    (Page::Console, "Console", IconName::SquareTerminal),
+    (Page::Profiles, "Profiles", IconName::Folder),
+    (Page::Settings, "Settings", IconName::Settings),
+    (Page::Updates, "Updates", IconName::ArrowDown),
+];
+
+fn page_for_digit(key: &str) -> Option<Page> {
+    let number = key.parse::<usize>().ok()?;
+    PAGES.get(number.checked_sub(1)?).map(|(page, _, _)| *page)
+}
+
+/// The key next to `index` on the pad (two rows of four) in the direction of
+/// an arrow key; `None` at the edge and for any other key.
+fn neighbour(index: u8, key: &str) -> Option<u8> {
+    let (row, column) = (index / 4, index % 4);
+    match key {
+        "left" if column > 0 => Some(index - 1),
+        "right" if column < 3 => Some(index + 1),
+        "up" if row > 0 => Some(index - 4),
+        "down" if row < 1 => Some(index + 4),
+        _ => None,
     }
 }
 
@@ -1284,7 +1304,7 @@ impl Render for OctoPadApp {
             .size_full()
             .bg(p.bg())
             .text_color(p.text())
-            .on_key_down(cx.listener(|app, event: &KeyDownEvent, _, _| {
+            .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
                 // A held key repeats after a recording took its first press.
                 if keys.key == "s" && keys.modifiers.control && !event.is_held && app.snapshot.dirty
@@ -1294,6 +1314,21 @@ impl Render for OctoPadApp {
                 // A text field takes Ctrl+Z for its own text first.
                 if keys.key == "z" && keys.modifiers.control && app.snapshot.can_undo {
                     app.send(Command::Undo);
+                }
+                if keys.modifiers.control
+                    && !keys.modifiers.alt
+                    && let Some(page) = page_for_digit(&keys.key)
+                {
+                    app.go(page, cx);
+                }
+                // The arrows belong to a field or list while one has the keyboard.
+                if app.page == Page::Buttons
+                    && !keys.modifiers.modified()
+                    && app.focus.is_focused(window)
+                    && let Some(index) = neighbour(app.snapshot.selected_button, &keys.key)
+                {
+                    app.wanted = None;
+                    app.send(Command::SelectButton { index });
                 }
             }))
             .child(self.title_bar(window, cx))
@@ -1322,5 +1357,30 @@ impl Render for OctoPadApp {
                     ),
                 ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // `use super::*` brings in gpui's own `test` attribute; ask for std's.
+    #[::core::prelude::v1::test]
+    fn the_arrows_walk_the_pad_and_stop_at_its_edges() {
+        assert_eq!(neighbour(0, "right"), Some(1));
+        assert_eq!(neighbour(3, "right"), None, "no jump to the next row");
+        assert_eq!(neighbour(4, "left"), None);
+        assert_eq!(neighbour(2, "down"), Some(6));
+        assert_eq!(neighbour(6, "up"), Some(2));
+        assert_eq!(neighbour(6, "down"), None);
+        assert_eq!(neighbour(6, "x"), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_digits_open_the_pages_in_sidebar_order() {
+        assert_eq!(page_for_digit("1"), Some(Page::Buttons));
+        assert_eq!(page_for_digit("0"), None);
+        assert_eq!(page_for_digit("9"), None);
+        assert_eq!(page_for_digit("s"), None);
     }
 }

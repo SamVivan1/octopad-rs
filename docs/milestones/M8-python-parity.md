@@ -31,6 +31,7 @@ checked: "builds and starts" is not parity.
 | M8-20 | done | claude | 2026-12-22 | Say which actions need the app | a trigger the pad cannot run by itself is marked "Needs this app"; test |
 | M8-21 | done | claude | 2026-12-22 | Find a key by pressing it | "Find a key" makes a press on the pad select its key and trigger and run nothing; tests for the selection, the job queue and the pad commands |
 | M8-22 | done | claude | 2026-12-22 | Copy, swap and clear keys | drag a key onto another to swap them, right click to copy, paste or clear, click an S/D/H dot to open that trigger; tests for the three commands and B1 |
+| M8-23 | done | claude | 2026-12-22 | Walk the window with the keyboard | arrows select keys, Ctrl+1, Ctrl+2, … open the pages; tests for both maps |
 
 ## Not parity, on purpose
 
@@ -89,3 +90,4 @@ checked: "builds and starts" is not parity.
 | 2026-12-22 | M8-20 | claude | `firmware::needs_app` asks the same encoder that writes the pad's table, so the mark cannot disagree with it. A list always needs the app, even one made only of shortcuts. |
 | 2026-12-22 | M8-21 | claude | The pad types text and shortcuts itself once the app granted `padtype`, so the app also withdraws it (`CAPS:`) while picking and grants it again after. The window ends the mode when it loses focus, hides or leaves the Buttons page, so the keys cannot stay dead by accident. B1 still switches layer and host: the firmware owns it. |
 | 2026-12-22 | M8-22 | claude | `SwapButtons`, `PasteButton` and `ClearButton` move the name and actions, never the index or pin, and are undo steps. The window keeps the copied key as a clipboard, so pasting works across layers and is not changed by later edits. |
+| 2026-12-22 | M8-23 | claude | The window root now holds the keyboard while no field does. Arrows act only then, so they still move the cursor in a field. |
