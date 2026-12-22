@@ -10,6 +10,6 @@ mod unix;
 mod windows;
 
 #[cfg(not(windows))]
-pub use fallback::set_visible;
+pub use fallback::{hide, show};
 #[cfg(windows)]
-pub use windows::set_visible;
+pub use windows::{hide, show};

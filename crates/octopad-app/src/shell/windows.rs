@@ -84,8 +84,18 @@ fn solo() -> Role {
     }
 }
 
-/// Hide the window to the tray or bring it back.
-pub fn set_visible(window: &gpui_kit::Window, visible: bool) {
+/// Hide the window to the tray; it stays alive and keeps its state.
+pub fn hide(window: &gpui_kit::Window) -> bool {
+    set_visible(window, false);
+    true
+}
+
+/// Bring a hidden window back.
+pub fn show(window: &gpui_kit::Window) {
+    set_visible(window, true);
+}
+
+fn set_visible(window: &gpui_kit::Window, visible: bool) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_RESTORE, ShowWindow};
 

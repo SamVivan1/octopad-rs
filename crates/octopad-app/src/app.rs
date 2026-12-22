@@ -58,6 +58,104 @@ impl Pending {
     }
 }
 
+/// What a click on one of the title bar lights does.
+type LightAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// What outlives a window that was closed to the tray.
+struct Closed {
+    /// Where the next window opens.
+    bounds: WindowBounds,
+    /// Keeps the app alive while no window owns it.
+    _app: Entity<OctoPadApp>,
+}
+
+/// The parts that belong to one window. Built again when the window was closed
+/// to the tray and a new one opens.
+struct Widgets {
+    label_input: Entity<InputState>,
+    app_filter: Entity<InputState>,
+    command_input: Entity<InputState>,
+    rename_input: Entity<InputState>,
+    preset_input: Entity<InputState>,
+    ha_url_input: Entity<InputState>,
+    ha_token_input: Entity<InputState>,
+    ha_filter: Entity<InputState>,
+    subscriptions: Vec<Subscription>,
+}
+
+impl Widgets {
+    fn new(snapshot: &Snapshot, window: &mut Window, cx: &mut Context<OctoPadApp>) -> Self {
+        let appearance = cx.observe_window_appearance(window, |app, _, cx| {
+            if app.snapshot.theme == ThemePref::System {
+                crate::theme::apply(ThemePref::System, cx);
+                cx.notify();
+            }
+        });
+        let label_input = cx.new(|cx| InputState::new(window, cx).placeholder("Button label"));
+        let app_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter applications"));
+        let command_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Send a command, e.g. WHO"));
+        let rename_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("New name (1-24 characters)"));
+        let preset_input = cx.new(|cx| InputState::new(window, cx).placeholder("Preset name"));
+        let ha_url_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("http://homeassistant.local:8123"));
+        if let Some(url) = snapshot.ha.url.clone() {
+            ha_url_input.update(cx, |input, cx| input.set_value(url, window, cx));
+        }
+        let ha_token_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(if snapshot.ha.configured {
+                "Token saved: type a new one to replace it"
+            } else {
+                "Long-lived access token"
+            })
+        });
+        ha_token_input.update(cx, |input, cx| input.set_masked(true, window, cx));
+        let ha_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search entities"));
+        let subscriptions = vec![
+            appearance,
+            cx.subscribe(&ha_filter, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(
+                &command_input,
+                window,
+                |app, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        app.submit_command(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe(&app_filter, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&label_input, |app, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = input.read(cx).value().to_string();
+                    app.send(Command::SetLabel { text });
+                }
+            }),
+        ];
+
+        Self {
+            label_input,
+            app_filter,
+            command_input,
+            rename_input,
+            preset_input,
+            ha_url_input,
+            ha_token_input,
+            ha_filter,
+            subscriptions,
+        }
+    }
+}
+
 pub struct OctoPadApp {
     core: Core,
     pub(crate) snapshot: Arc<Snapshot>,
@@ -113,6 +211,11 @@ pub struct OctoPadApp {
     wake: std::sync::mpsc::Receiver<()>,
     /// Set before a real quit so the close handler lets the window go.
     quitting: Rc<Cell<bool>>,
+    /// The open window; `None` while closed to the tray.
+    window: Option<AnyWindowHandle>,
+    closed: Option<Closed>,
+    /// A new window was asked for and is not there yet.
+    opening: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -126,17 +229,12 @@ impl OctoPadApp {
         let snapshot = core.snapshot();
         // The saved Dark / Light / System choice; System follows Windows live.
         crate::theme::apply(snapshot.theme, cx);
-        let appearance = cx.observe_window_appearance(window, |app, _, cx| {
-            if app.snapshot.theme == ThemePref::System {
-                crate::theme::apply(ThemePref::System, cx);
-                cx.notify();
-            }
-        });
         let updates = core.subscribe();
 
-        // The core owns its own thread; the window polls the subscription and
-        // repaints only when a new snapshot or event arrives.
-        cx.spawn_in(window, async move |this, cx| {
+        // The core owns its own thread; the app polls the subscription and
+        // repaints only when a new snapshot or event arrives. The loop is not
+        // tied to a window: it also serves the tray while none is open.
+        cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
@@ -151,82 +249,29 @@ impl OctoPadApp {
                         return;
                     }
                 }
-                let alive = this
-                    .update_in(cx, |app, window, cx| app.poll_tray(window, cx))
-                    .is_ok();
-                if !alive {
+                let Ok(window) = this.update(cx, |app, cx| {
+                    if app.window.is_none() {
+                        app.poll_closed(cx);
+                    }
+                    app.window
+                }) else {
                     return;
+                };
+                if let Some(window) = window {
+                    // An error means the window closed in between; the next
+                    // round sees what became of the app.
+                    let _ = window.update(cx, |_, window, cx| {
+                        this.update(cx, |app, cx| app.poll_tray(window, cx))
+                    });
                 }
             }
         })
         .detach();
 
         let tray = Tray::new(&snapshot);
-        let quitting = Rc::new(Cell::new(false));
-        {
-            let quitting = quitting.clone();
-            let has_tray = tray.is_some();
-            window.on_window_should_close(cx, move |window, _| {
-                if quitting.get() || !has_tray {
-                    return true;
-                }
-                crate::shell::set_visible(window, false);
-                false
-            });
-        }
+        let widgets = Widgets::new(&snapshot, window, cx);
 
-        let label_input = cx.new(|cx| InputState::new(window, cx).placeholder("Button label"));
-        let app_filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter applications"));
-        let command_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Send a command, e.g. WHO"));
-        let rename_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("New name (1-24 characters)"));
-        let preset_input = cx.new(|cx| InputState::new(window, cx).placeholder("Preset name"));
-        let ha_url_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("http://homeassistant.local:8123"));
-        if let Some(url) = snapshot.ha.url.clone() {
-            ha_url_input.update(cx, |input, cx| input.set_value(url, window, cx));
-        }
-        let ha_token_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(if snapshot.ha.configured {
-                "Token saved: type a new one to replace it"
-            } else {
-                "Long-lived access token"
-            })
-        });
-        ha_token_input.update(cx, |input, cx| input.set_masked(true, window, cx));
-        let ha_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search entities"));
-        let subscriptions = vec![
-            appearance,
-            cx.subscribe(&ha_filter, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
-            cx.subscribe_in(
-                &command_input,
-                window,
-                |app, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        app.submit_command(window, cx);
-                    }
-                },
-            ),
-            cx.subscribe(&app_filter, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
-            cx.subscribe(&label_input, |app, input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let text = input.read(cx).value().to_string();
-                    app.send(Command::SetLabel { text });
-                }
-            }),
-        ];
-
-        Self {
+        let app = Self {
             core,
             seen_press: snapshot.last_press.map_or(0, |press| press.seq),
             flash: None,
@@ -235,19 +280,19 @@ impl OctoPadApp {
             sidebar_collapsed: false,
             console: Vec::new(),
             message: None,
-            rename_input,
-            preset_input,
+            rename_input: widgets.rename_input,
+            preset_input: widgets.preset_input,
             start_hidden: std::env::args().any(|arg| arg == "--hidden"),
             window_title: String::new(),
-            label_input,
+            label_input: widgets.label_input,
             trigger_tab: Trigger::Single,
-            app_filter,
+            app_filter: widgets.app_filter,
             field_inputs: RefCell::new(HashMap::new()),
             field_subs: RefCell::new(Vec::new()),
-            command_input,
-            ha_url_input,
-            ha_token_input,
-            ha_filter,
+            command_input: widgets.command_input,
+            ha_url_input: widgets.ha_url_input,
+            ha_token_input: widgets.ha_token_input,
+            ha_filter: widgets.ha_filter,
             ha_domain: None,
             history: Vec::new(),
             history_pos: None,
@@ -262,9 +307,112 @@ impl OctoPadApp {
             prompt_shown: false,
             saving_for: None,
             wake,
-            quitting,
-            _subscriptions: subscriptions,
+            quitting: Rc::new(Cell::new(false)),
+            window: Some(window.window_handle()),
+            closed: None,
+            opening: false,
+            _subscriptions: widgets.subscriptions,
+        };
+        app.close_to_tray(window, cx);
+        app
+    }
+
+    /// Hide the window to the tray. Where a window cannot be hidden it has to
+    /// close: this keeps the app alive without it and returns `true`, and the
+    /// caller closes the window.
+    fn hide_to_tray(app: &WeakEntity<Self>, window: &mut Window, cx: &mut App) -> bool {
+        if crate::shell::hide(window) {
+            return false;
         }
+        let Some(entity) = app.upgrade() else {
+            return true;
+        };
+        // The window owned the app; from here on the app owns itself, and
+        // closing the last window must not end the program.
+        cx.set_quit_mode(QuitMode::Explicit);
+        let bounds = window.inner_window_bounds();
+        entity.clone().update(cx, |app, _| {
+            app.window = None;
+            app.closed = Some(Closed {
+                bounds,
+                _app: entity,
+            });
+        });
+        true
+    }
+
+    /// Open a new window on this app after `hide_to_tray` closed the last one.
+    fn reopen(&mut self, cx: &mut Context<Self>) {
+        let Some(closed) = self.closed.as_ref() else {
+            return;
+        };
+        if std::mem::replace(&mut self.opening, true) {
+            return;
+        }
+        let options = crate::window_options(closed.bounds);
+        let app = cx.entity();
+        let opened = open_window(options, cx, {
+            let app = app.clone();
+            move |window, cx| {
+                app.update(cx, |app, cx| app.attach(window, cx));
+                app
+            }
+        });
+        cx.spawn(async move |_, cx| {
+            if let Err(error) = opened.await {
+                tracing::error!("could not open the window: {error}");
+                app.update(cx, |app, _| app.opening = false);
+            }
+        })
+        .detach();
+    }
+
+    /// Move the app into a new window. Typed text survives, as it does where
+    /// the window is only hidden.
+    fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let widgets = Widgets::new(&self.snapshot, window, cx);
+        for (old, new) in [
+            (&self.app_filter, &widgets.app_filter),
+            (&self.command_input, &widgets.command_input),
+            (&self.rename_input, &widgets.rename_input),
+            (&self.preset_input, &widgets.preset_input),
+            (&self.ha_url_input, &widgets.ha_url_input),
+            (&self.ha_token_input, &widgets.ha_token_input),
+            (&self.ha_filter, &widgets.ha_filter),
+        ] {
+            let text = old.read(cx).value();
+            new.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        self.label_input = widgets.label_input;
+        self.app_filter = widgets.app_filter;
+        self.command_input = widgets.command_input;
+        self.rename_input = widgets.rename_input;
+        self.preset_input = widgets.preset_input;
+        self.ha_url_input = widgets.ha_url_input;
+        self.ha_token_input = widgets.ha_token_input;
+        self.ha_filter = widgets.ha_filter;
+        self._subscriptions = widgets.subscriptions;
+        // Filled again from the snapshot when the forms render.
+        self.field_subs.borrow_mut().clear();
+        self.field_inputs.borrow_mut().clear();
+        self.window_title.clear();
+        self.prompt_shown = false;
+
+        self.close_to_tray(window, cx);
+        self.window = Some(window.window_handle());
+        self.closed = None;
+        self.opening = false;
+        window.activate_window();
+    }
+
+    /// Make the system's close button hide to the tray, if there is one.
+    fn close_to_tray(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let quitting = self.quitting.clone();
+        let has_tray = self.tray.is_some();
+        let app = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            quitting.get() || !has_tray || Self::hide_to_tray(&app, window, cx)
+        });
     }
 
     pub(crate) fn send(&self, command: Command) {
@@ -323,6 +471,8 @@ impl OctoPadApp {
         match pending {
             Pending::Quit => {
                 self.quitting.set(true);
+                // Let go of the app, so that the core shuts down in order.
+                self.closed = None;
                 cx.quit();
             }
             Pending::Reset => self.send(Command::ResetToDefault),
@@ -428,7 +578,12 @@ impl OctoPadApp {
     fn poll_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // `--hidden`: start in the tray, unless there is no tray to find it in.
         if std::mem::take(&mut self.start_hidden) && self.tray.is_some() {
-            crate::shell::set_visible(window, false);
+            let app = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                if Self::hide_to_tray(&app, window, cx) {
+                    window.remove_window();
+                }
+            });
         }
         // The title follows the pad mode, as in the Python window.
         let title = if self.snapshot.mode_index == 1 {
@@ -457,6 +612,43 @@ impl OctoPadApp {
             self.prompt_shown = true;
             self.open_prompt(pending, window, cx);
         }
+        for action in self.tray_actions() {
+            match action {
+                TrayAction::Show => {
+                    crate::shell::show(window);
+                    window.activate_window();
+                    self.mention_update();
+                }
+                TrayAction::Quit => {
+                    crate::shell::show(window);
+                    window.activate_window();
+                    self.request(Pending::Quit, cx);
+                }
+                TrayAction::Send(command) => self.send(command),
+            }
+        }
+    }
+
+    /// The tray while no window is open.
+    fn poll_closed(&mut self, cx: &mut Context<Self>) {
+        for action in self.tray_actions() {
+            match action {
+                TrayAction::Show => {
+                    self.mention_update();
+                    self.reopen(cx);
+                }
+                TrayAction::Quit => self.request(Pending::Quit, cx),
+                TrayAction::Send(command) => self.send(command),
+            }
+        }
+        // The unsaved-changes question needs a window to be asked in.
+        if self.asking.is_some() {
+            self.reopen(cx);
+        }
+    }
+
+    /// Clicks in the tray, and second launches, since the last call.
+    fn tray_actions(&self) -> Vec<TrayAction> {
         let mut actions = Vec::new();
         while self.wake.try_recv().is_ok() {
             actions.push(TrayAction::Show);
@@ -464,25 +656,15 @@ impl OctoPadApp {
         if let Some(tray) = self.tray.as_ref() {
             actions.extend(tray.poll());
         }
-        for action in actions {
-            match action {
-                TrayAction::Show => {
-                    crate::shell::set_visible(window, true);
-                    window.activate_window();
-                    // Every time the window opens, say that an update waits.
-                    if self.message.is_none()
-                        && let Some(text) = self.snapshot.updates.headline()
-                    {
-                        self.message = Some((Level::Info, text));
-                    }
-                }
-                TrayAction::Quit => {
-                    crate::shell::set_visible(window, true);
-                    window.activate_window();
-                    self.request(Pending::Quit, cx);
-                }
-                TrayAction::Send(command) => self.send(command),
-            }
+        actions
+    }
+
+    /// Every time the window opens, say that an update waits.
+    fn mention_update(&mut self) {
+        if self.message.is_none()
+            && let Some(text) = self.snapshot.updates.headline()
+        {
+            self.message = Some((Level::Info, text));
         }
     }
 
@@ -663,41 +845,41 @@ impl OctoPadApp {
             .child(div().flex_1())
             .child(self.pills(cx))
             .child(self.save_button(cx))
-            .child(self.window_lights(window))
+            .child(self.window_lights(window, cx))
     }
 
     /// Minimize, maximize and close as round lights like macOS, kept in the
     /// Windows order (minimize, maximize, close from left to right).
-    fn window_lights(&self, window: &Window) -> impl IntoElement {
+    fn window_lights(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let maximized = window.is_maximized();
-        let light =
-            |id: &'static str, colour: u32, glyph: &'static str, run: Rc<dyn Fn(&mut Window)>| {
-                div()
-                    .id(id)
-                    .group(id)
-                    .occlude()
-                    .size(px(14.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .bg(rgb(colour))
-                    .border_1()
-                    .border_color(hsla(0., 0., 0., 0.25))
-                    .hover(|style| style.opacity(0.85))
-                    .on_click(move |_, window, _| run(&mut *window))
-                    .child(
-                        div()
-                            .text_color(rgb(0x3b2a00))
-                            .text_size(px(10.))
-                            .font_weight(FontWeight::BOLD)
-                            .invisible()
-                            .group_hover(id, |style| style.visible())
-                            .child(glyph),
-                    )
-            };
+        let light = |id: &'static str, colour: u32, glyph: &'static str, run: LightAction| {
+            div()
+                .id(id)
+                .group(id)
+                .occlude()
+                .size(px(14.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(rgb(colour))
+                .border_1()
+                .border_color(hsla(0., 0., 0., 0.25))
+                .hover(|style| style.opacity(0.85))
+                .on_click(move |_, window, cx| run(window, cx))
+                .child(
+                    div()
+                        .text_color(rgb(0x3b2a00))
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::BOLD)
+                        .invisible()
+                        .group_hover(id, |style| style.visible())
+                        .child(glyph),
+                )
+        };
         let has_tray = self.tray.is_some();
+        let app = cx.weak_entity();
         h_flex()
             .gap_2()
             .ml_2()
@@ -705,24 +887,22 @@ impl OctoPadApp {
                 "light-min",
                 0xfebc2e,
                 "–",
-                Rc::new(|window| window.minimize_window()),
+                Rc::new(|window, _| window.minimize_window()),
             ))
             .child(light(
                 "light-max",
                 0x28c840,
                 if maximized { "❐" } else { "+" },
-                Rc::new(|window| window.zoom_window()),
+                Rc::new(|window, _| window.zoom_window()),
             ))
             .child(light(
                 "light-close",
                 0xff5f57,
                 "×",
-                Rc::new(move |window| {
+                Rc::new(move |window, cx| {
                     // `remove_window` skips the close handler, so go to the tray
                     // here exactly like the handler does.
-                    if has_tray {
-                        crate::shell::set_visible(window, false);
-                    } else {
+                    if !has_tray || Self::hide_to_tray(&app, window, cx) {
                         window.remove_window();
                     }
                 }),

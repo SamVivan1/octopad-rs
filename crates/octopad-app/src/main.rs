@@ -18,6 +18,18 @@ mod tray;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
+/// How the window is opened, at startup and again from the tray.
+fn window_options(bounds: WindowBounds) -> WindowOptions {
+    WindowOptions {
+        titlebar: Some(TitleBar::title_bar_options()),
+        // The title bar handles its own dragging and double click.
+        app_owns_titlebar_drag: true,
+        window_bounds: Some(bounds),
+        window_min_size: Some(size(px(940.), px(620.))),
+        ..TitleBar::window_options()
+    }
+}
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -43,14 +55,7 @@ fn main() {
         init(cx);
 
         let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
-        let options = WindowOptions {
-            titlebar: Some(TitleBar::title_bar_options()),
-            // The title bar handles its own dragging and double click.
-            app_owns_titlebar_drag: true,
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(940.), px(620.))),
-            ..TitleBar::window_options()
-        };
+        let options = window_options(WindowBounds::Windowed(bounds));
 
         open_window(options, cx, |window, cx| {
             cx.new(|cx| app::OctoPadApp::new(window, cx, wake))

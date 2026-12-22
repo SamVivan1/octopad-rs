@@ -194,7 +194,8 @@ This is pure logic with no I/O, which is why the ported test set from
   gets its own runtime inside its module, not in the UI.
 - **Tray.** Closing the window hides it to the tray (ADR 0007); Quit from the
   tray menu or the core really exits. Without a tray icon the window closes
-  for real.
+  for real. On Linux the window is closed and opened again on the same
+  `OctoPadApp`, because Wayland cannot hide one.
 
 ## Where the next work goes
 

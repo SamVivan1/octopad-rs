@@ -1,8 +1,11 @@
-//! Showing and hiding the window where no native shell code exists: hiding
-//! minimises it, since there is no portable "hide to the tray" in GPUI.
+//! Hiding the window where the system cannot do it: Wayland has no request to
+//! hide a window, and a minimised one stays in the dock. The caller closes the
+//! window instead and opens a new one later (ADR 0007).
 
-pub fn set_visible(window: &gpui_kit::Window, visible: bool) {
-    if !visible {
-        window.minimize_window();
-    }
+/// `false`: this window cannot be hidden, close it instead.
+pub fn hide(_window: &gpui_kit::Window) -> bool {
+    false
 }
+
+/// Nothing to undo: a hidden window does not exist here.
+pub fn show(_window: &gpui_kit::Window) {}
