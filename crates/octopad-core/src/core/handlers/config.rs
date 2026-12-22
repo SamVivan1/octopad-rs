@@ -13,7 +13,7 @@ const TEST_TYPING_DELAY: u32 = 3;
 
 pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Event> {
     let mut events = Vec::new();
-    if command.edits_buttons() && state.selected_button as usize == config::RESERVED_BUTTON {
+    if command.touches(config::RESERVED_BUTTON as u8, state.selected_button) {
         events.push(Event::failed(
             "Button B1 controls the pad (layer, host) and cannot be changed",
         ));
@@ -106,6 +106,33 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
                 }
             }
             state.refresh_dirty();
+        }
+        Command::SwapButtons { a, b } => {
+            let mode = state.mode_index as usize;
+            let pair = (
+                state.config.button(mode, a as usize).cloned(),
+                state.config.button(mode, b as usize).cloned(),
+            );
+            if let (Some(first), Some(second)) = pair {
+                for (index, other) in [(a, &second), (b, &first)] {
+                    if let Some(button) = state.config.button_mut(mode, index as usize) {
+                        button.take_from(other);
+                    }
+                }
+                state.selected_button = b;
+            }
+        }
+        Command::PasteButton { index, button } => {
+            state.selected_button = (index as usize).min(config::BUTTON_COUNT - 1) as u8;
+            if let Some(target) = state.button_mut() {
+                target.take_from(&button);
+            }
+        }
+        Command::ClearButton { index } => {
+            state.selected_button = (index as usize).min(config::BUTTON_COUNT - 1) as u8;
+            if let Some(target) = state.button_mut() {
+                target.take_from(&config::Button::default());
+            }
         }
         Command::Undo => state.undo(),
         Command::TestAction { trigger, index } => {

@@ -3,6 +3,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::tooltip::Tooltip;
@@ -50,6 +51,26 @@ fn action_colour(p: &Palette, trigger: Trigger) -> u32 {
 /// A one-line description of what an action does, for the cards and rows.
 pub(crate) fn action_summary(action: &Action) -> String {
     action.summary()
+}
+
+/// A key being dragged onto another one, and the label that follows the mouse.
+#[derive(Clone)]
+struct DraggedKey {
+    index: u8,
+    label: SharedString,
+}
+
+impl Render for DraggedKey {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_2()
+            .rounded_lg()
+            .bg(rgb(0xf0f0f5))
+            .text_sm()
+            .text_color(rgb(0x1f2027))
+            .child(format!("B{}  {}", self.index + 1, self.label))
+    }
 }
 
 impl OctoPadApp {
@@ -222,6 +243,12 @@ impl OctoPadApp {
             )
         };
         let tip = format!("{label}\n{summary}");
+        let movable = index != octopad_core::config::RESERVED_BUTTON;
+        let dragged = DraggedKey {
+            index: index as u8,
+            label: label.clone().into(),
+        };
+        let entity = cx.entity();
         let edge = |lift: f32| BoxShadow {
             color: rgb(0x8c8c99).into(),
             offset: point(px(0.), px(lift)),
@@ -294,9 +321,24 @@ impl OctoPadApp {
             // The cap travels down when pressed.
             .active(|style| style.top(px(4.)).shadow(vec![edge(1.)]))
             .on_click(cx.listener(move |app, _, _, cx| {
+                app.wanted = None;
                 app.send(Command::SelectButton { index: index as u8 });
                 cx.notify();
             }))
+            .when(movable, |this| {
+                let accent: Hsla = p.accent().into();
+                this.on_drag(dragged, |key, _, _, cx| cx.new(|_| key.clone()))
+                    .drag_over::<DraggedKey>(move |style, _, _, _| style.border_color(accent))
+                    .on_drop(cx.listener(move |app, key: &DraggedKey, _, cx| {
+                        if key.index != index as u8 {
+                            app.send(Command::SwapButtons {
+                                a: key.index,
+                                b: index as u8,
+                            });
+                            cx.notify();
+                        }
+                    }))
+            })
             .child(
                 h_flex()
                     .justify_between()
@@ -314,20 +356,40 @@ impl OctoPadApp {
                             .justify_center()
                             .child(format!("B{}", index + 1)),
                     )
-                    .child(h_flex().gap_1().children(triggers.iter().map(|trigger| {
+                    .child(h_flex().children(triggers.iter().map(|trigger| {
                         let bound = button
                             .actions(*trigger)
                             .iter()
                             .any(|action| !action.is_none());
+                        let trigger = *trigger;
+                        let dot = div().size(px(8.)).rounded_full().bg(p.color(if bound {
+                            action_colour(&p, trigger)
+                        } else {
+                            0xbcbdc7
+                        }));
+                        let tip = format!(
+                            "{}: {}",
+                            trigger.label(),
+                            if bound { "open" } else { "nothing yet" }
+                        );
+                        // The dot is small; what takes the click is not.
                         div()
-                            .w(px(8.))
-                            .h(px(8.))
+                            .id(("dot", index * 3 + trigger.index()))
+                            .p(px(4.))
                             .rounded_full()
-                            .bg(p.color(if bound {
-                                action_colour(&p, *trigger)
-                            } else {
-                                0xbcbdc7
-                            }))
+                            .when(movable, |this| {
+                                this.hover(|style| style.bg(rgb(0xc9c9d4)))
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(tip.clone()).build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        cx.stop_propagation();
+                                        app.wanted = Some((index as u8, trigger));
+                                        app.send(Command::SelectButton { index: index as u8 });
+                                        cx.notify();
+                                    }))
+                            })
+                            .child(dot)
                     }))),
             )
             .child(
@@ -344,6 +406,41 @@ impl OctoPadApp {
                     .line_clamp(2)
                     .child(summary.clone()),
             )
+            .context_menu(move |menu, _, cx| {
+                if !movable {
+                    return menu.label("B1 belongs to the pad");
+                }
+                Self::key_menu(menu, &entity, index as u8, cx)
+            })
+    }
+
+    /// Right click on a key: copy it, paste over it, empty it.
+    fn key_menu(menu: PopupMenu, entity: &Entity<Self>, index: u8, cx: &App) -> PopupMenu {
+        let copied = entity.read(cx).copied.clone();
+        let menu = menu.item(Self::menu_item(entity, "Copy key", move |app, _| {
+            let mode = app.snapshot.mode_index as usize;
+            app.copied = app.snapshot.config.button(mode, index as usize).cloned();
+        }));
+        let paste = match &copied {
+            Some(button) => format!("Paste \"{}\" here", button.label),
+            None => "Paste".to_string(),
+        };
+        let empty = copied.is_none();
+        menu.item(
+            Self::menu_item(entity, paste, move |app, _| {
+                if let Some(button) = copied.clone() {
+                    app.send(Command::PasteButton {
+                        index,
+                        button: Box::new(button),
+                    });
+                }
+            })
+            .disabled(empty),
+        )
+        .separator()
+        .item(Self::menu_item(entity, "Clear key", move |app, _| {
+            app.send(Command::ClearButton { index });
+        }))
     }
 
     fn inspector(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

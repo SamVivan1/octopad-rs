@@ -188,3 +188,55 @@ fn pick_mode_sends_nothing_to_a_pad_without_capabilities() {
     state.apply(Command::SetPickMode { on: false });
     assert_eq!(wire.lock().unwrap().len(), sent);
 }
+
+#[test]
+fn keys_can_be_swapped_pasted_and_cleared_but_keep_their_place() {
+    let mut state = state();
+    let key = |state: &AppState, index: usize| state.snapshot().config.button(0, index).cloned();
+    let (two, six) = (key(&state, 1).unwrap(), key(&state, 5).unwrap());
+
+    state.apply(Command::SwapButtons { a: 1, b: 5 });
+    let moved = key(&state, 5).unwrap();
+    assert_eq!((&moved.label, &moved.single), (&two.label, &two.single));
+    assert_eq!((moved.index, moved.pin), (six.index, six.pin), "wiring");
+    assert_eq!(key(&state, 1).unwrap().label, six.label);
+    assert_eq!(state.snapshot().selected_button, 5, "follow the moved key");
+    state.apply(Command::Undo);
+    assert_eq!(key(&state, 1).unwrap(), two);
+
+    // From one layer to the other.
+    state.apply(Command::SetMode { index: 1 });
+    state.apply(Command::PasteButton {
+        index: 3,
+        button: Box::new(two.clone()),
+    });
+    let snapshot = state.snapshot();
+    assert_eq!(snapshot.active_button.label, two.label);
+    assert_eq!(snapshot.active_button.index, 3);
+
+    state.apply(Command::ClearButton { index: 3 });
+    let cleared = state.snapshot().active_button;
+    assert!(cleared.is_empty() && cleared.label_is_automatic());
+}
+
+#[test]
+fn b1_takes_no_part_in_swapping_pasting_or_clearing() {
+    let mut state = state();
+    let before = state.snapshot().config;
+    let copy = Box::new(before.button(0, 1).cloned().unwrap());
+    for command in [
+        Command::SwapButtons { a: 0, b: 2 },
+        Command::SwapButtons { a: 2, b: 0 },
+        Command::PasteButton {
+            index: 0,
+            button: copy,
+        },
+        Command::ClearButton { index: 0 },
+    ] {
+        assert!(failed(&state.apply(command)).is_some());
+    }
+    assert_eq!(state.snapshot().config, before);
+    // Off the pad: refused quietly, never a crash.
+    state.apply(Command::SwapButtons { a: 2, b: 99 });
+    assert_eq!(state.snapshot().config, before);
+}

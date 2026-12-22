@@ -30,6 +30,7 @@ checked: "builds and starts" is not parity.
 | M8-19 | done | claude | 2026-12-22 | Try an action, undo an edit | `TestAction` runs the unsaved action; `Undo` takes back button edits; tests for both |
 | M8-20 | done | claude | 2026-12-22 | Say which actions need the app | a trigger the pad cannot run by itself is marked "Needs this app"; test |
 | M8-21 | done | claude | 2026-12-22 | Find a key by pressing it | "Find a key" makes a press on the pad select its key and trigger and run nothing; tests for the selection, the job queue and the pad commands |
+| M8-22 | done | claude | 2026-12-22 | Copy, swap and clear keys | drag a key onto another to swap them, right click to copy, paste or clear, click an S/D/H dot to open that trigger; tests for the three commands and B1 |
 
 ## Not parity, on purpose
 
@@ -42,6 +43,7 @@ checked: "builds and starts" is not parity.
 - The Python editor has no undo and no way to try an action; both are new (M8-19).
 - The Python editor does not say which actions work without the app; here they are marked (M8-20).
 - The Python editor has no way to select a key by pressing it; it is new here (M8-21).
+- The Python editor cannot copy, swap or clear a key; here it can (M8-22).
 
 ## Log
 
@@ -86,3 +88,4 @@ checked: "builds and starts" is not parity.
 | 2026-12-22 | M8-19 | claude | Text and shortcuts go to the window in front, which is OctoPad itself while testing, so "Try it" waits 3 seconds for those two. Typing in one field is one undo step. Undo restores the buttons only: timings are already on the pad. A reset, import or preset clears the steps. There is no redo. |
 | 2026-12-22 | M8-20 | claude | `firmware::needs_app` asks the same encoder that writes the pad's table, so the mark cannot disagree with it. A list always needs the app, even one made only of shortcuts. |
 | 2026-12-22 | M8-21 | claude | The pad types text and shortcuts itself once the app granted `padtype`, so the app also withdraws it (`CAPS:`) while picking and grants it again after. The window ends the mode when it loses focus, hides or leaves the Buttons page, so the keys cannot stay dead by accident. B1 still switches layer and host: the firmware owns it. |
+| 2026-12-22 | M8-22 | claude | `SwapButtons`, `PasteButton` and `ClearButton` move the name and actions, never the index or pin, and are undo steps. The window keeps the copied key as a clipboard, so pasting works across layers and is not changed by later edits. |

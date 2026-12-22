@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Action, InputLinkPolicy, Trigger};
+use crate::config::{Action, Button, InputLinkPolicy, Trigger};
 use crate::protocol::TransportLink;
 
 /// How a firmware image reaches the pad.
@@ -67,6 +67,20 @@ pub enum Command {
         trigger: Trigger,
         index: usize,
         delta: i32,
+    },
+    /// Exchange what two keys of the shown layer do.
+    SwapButtons {
+        a: u8,
+        b: u8,
+    },
+    /// Give a key of the shown layer the name and actions of `button`.
+    PasteButton {
+        index: u8,
+        button: Box<Button>,
+    },
+    /// Empty a key of the shown layer.
+    ClearButton {
+        index: u8,
     },
     /// Take back the last change to the buttons.
     Undo,
@@ -196,7 +210,19 @@ impl Command {
                 | Self::AddAction { .. }
                 | Self::RemoveAction { .. }
                 | Self::MoveAction { .. }
+                | Self::SwapButtons { .. }
+                | Self::PasteButton { .. }
+                | Self::ClearButton { .. }
         )
+    }
+
+    /// Whether this edits the key `index`; most edits are of the selected one.
+    pub(crate) fn touches(&self, index: u8, selected: u8) -> bool {
+        match self {
+            Self::SwapButtons { a, b } => *a == index || *b == index,
+            Self::PasteButton { index: at, .. } | Self::ClearButton { index: at } => *at == index,
+            _ => self.edits_buttons() && selected == index,
+        }
     }
 
     /// A stable name for logging, without the payload.
@@ -209,6 +235,9 @@ impl Command {
             Self::AddAction { .. } => "addAction",
             Self::RemoveAction { .. } => "removeAction",
             Self::MoveAction { .. } => "moveAction",
+            Self::SwapButtons { .. } => "swapButtons",
+            Self::PasteButton { .. } => "pasteButton",
+            Self::ClearButton { .. } => "clearButton",
             Self::Undo => "undo",
             Self::TestAction { .. } => "testAction",
             Self::SetTiming { .. } => "setTiming",

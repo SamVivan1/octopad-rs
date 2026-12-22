@@ -443,6 +443,9 @@ impl AppState {
             | Command::AddAction { .. }
             | Command::RemoveAction { .. }
             | Command::MoveAction { .. }
+            | Command::SwapButtons { .. }
+            | Command::PasteButton { .. }
+            | Command::ClearButton { .. }
             | Command::Undo
             | Command::TestAction { .. }
             | Command::SetTiming { .. }

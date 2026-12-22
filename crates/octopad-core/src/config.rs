@@ -325,6 +325,15 @@ impl Button {
         self.slot(trigger).actions()
     }
 
+    /// Take over what another key does and is called, not where it is wired.
+    pub fn take_from(&mut self, other: &Button) {
+        *self = Button {
+            index: self.index,
+            pin: self.pin,
+            ..other.clone()
+        };
+    }
+
     /// True when no trigger is bound to a real action.
     pub fn is_empty(&self) -> bool {
         Trigger::ALL

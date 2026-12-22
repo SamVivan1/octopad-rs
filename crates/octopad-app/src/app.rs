@@ -214,6 +214,8 @@ pub struct OctoPadApp {
     pub(crate) advanced: bool,
     /// The layer, button and trigger the inspector was last set up for.
     shown: Option<(u8, u8, Trigger)>,
+    /// The key copied with "Copy key", as it was then.
+    pub(crate) copied: Option<octopad_core::config::Button>,
     /// The trigger to show once this button is the selected one.
     pub(crate) wanted: Option<(u8, Trigger)>,
     /// Holds the keyboard while no field does, so the window's keys work.
@@ -332,6 +334,7 @@ impl OctoPadApp {
             open_row: None,
             advanced: false,
             shown: None,
+            copied: None,
             wanted: None,
             focus: cx.focus_handle(),
             field_inputs: RefCell::new(HashMap::new()),
@@ -1039,7 +1042,7 @@ impl OctoPadApp {
     }
 
     /// One entry of the Menu dropdown: runs `run` on the window, then repaints.
-    fn menu_item(
+    pub(crate) fn menu_item(
         entity: &Entity<Self>,
         label: impl Into<SharedString>,
         run: impl Fn(&mut Self, &mut Context<Self>) + 'static,
