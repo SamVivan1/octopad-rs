@@ -223,7 +223,7 @@ impl OctoPadApp {
         cx: &mut Context<Self>,
     ) {
         // A focused field would not show the recorded key.
-        window.blur(cx);
+        window.focus(&self.focus, cx);
         let app = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |event, _, cx| {
             let taken = app
@@ -536,9 +536,28 @@ impl OctoPadApp {
                     .child(reload),
             )
             .child(self.field_row("Service", service_chips, cx))
-            .child(self.field_row("Entity id (manual)", entity_field, cx))
-            .child(self.field_row("Service (manual)", service_field, cx))
+            .child(h_flex().child(self.advanced_toggle(id("advanced"), cx)))
+            .when(self.advanced, |form| {
+                form.child(self.field_row("Entity id (manual)", entity_field, cx))
+                    .child(self.field_row("Service (manual)", service_field, cx))
+            })
             .into_any_element()
+    }
+
+    /// Show or hide the fields most people never need.
+    fn advanced_toggle(&self, id: String, cx: &mut Context<Self>) -> impl IntoElement {
+        Button::new(id)
+            .link()
+            .xsmall()
+            .label(if self.advanced {
+                "Hide advanced"
+            } else {
+                "Advanced…"
+            })
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.advanced = !app.advanced;
+                cx.notify();
+            }))
     }
 
     fn field_row(
@@ -756,8 +775,11 @@ impl OctoPadApp {
                             .child(div().text_xs().text_color(p.muted()).child(summary))
                             .child(rescan),
                     )
-                    .child(self.field_row("Shortcut or program path", path, cx))
-                    .child(self.field_row("Name shown on the key", name, cx))
+                    .child(h_flex().child(self.advanced_toggle(id("advanced"), cx)))
+                    .when(self.advanced, |form| {
+                        form.child(self.field_row("Shortcut or program path", path, cx))
+                            .child(self.field_row("Application name", name, cx))
+                    })
                     .into_any_element()
             }
             "audio_output" => {

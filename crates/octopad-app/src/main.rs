@@ -10,6 +10,7 @@
 
 mod app;
 mod forms;
+mod kinds;
 mod pages;
 mod shell;
 mod theme;

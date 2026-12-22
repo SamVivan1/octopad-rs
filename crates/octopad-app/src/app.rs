@@ -77,6 +77,7 @@ struct Closed {
 struct Widgets {
     label_input: Entity<InputState>,
     app_filter: Entity<InputState>,
+    kind_filter: Entity<InputState>,
     command_input: Entity<InputState>,
     rename_input: Entity<InputState>,
     preset_input: Entity<InputState>,
@@ -97,6 +98,8 @@ impl Widgets {
         let label_input = cx.new(|cx| InputState::new(window, cx).placeholder("Button label"));
         let app_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter applications"));
+        let kind_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("What should this do?"));
         let command_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Send a command, e.g. WHO"));
         let rename_input =
@@ -132,6 +135,15 @@ impl Widgets {
                     }
                 },
             ),
+            cx.subscribe_in(
+                &kind_filter,
+                window,
+                |app, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => app.choose_first_kind(window, cx),
+                    _ => {}
+                },
+            ),
             cx.subscribe(&app_filter, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -148,6 +160,7 @@ impl Widgets {
         Self {
             label_input,
             app_filter,
+            kind_filter,
             command_input,
             rename_input,
             preset_input,
@@ -183,6 +196,17 @@ pub struct OctoPadApp {
     pub(crate) trigger_tab: Trigger,
     /// The launch-app picker's filter box.
     pub(crate) app_filter: Entity<InputState>,
+    /// The search box of the "what should this do" list.
+    pub(crate) kind_filter: Entity<InputState>,
+    /// The action whose kind is being chosen, and the one whose form is open.
+    pub(crate) picking: Option<(Trigger, usize)>,
+    pub(crate) open_row: Option<(Trigger, usize)>,
+    /// The open form also shows its hand-typed fields.
+    pub(crate) advanced: bool,
+    /// The layer, button and trigger the inspector was last set up for.
+    shown: Option<(u8, u8, Trigger)>,
+    /// Holds the keyboard while no field does, so the window's keys work.
+    pub(crate) focus: FocusHandle,
     /// One text input per (trigger, row, field) of the open action forms.
     pub(crate) field_inputs: RefCell<HashMap<String, Entity<InputState>>>,
     pub(crate) field_subs: RefCell<Vec<Subscription>>,
@@ -292,6 +316,12 @@ impl OctoPadApp {
             label_input: widgets.label_input,
             trigger_tab: Trigger::Single,
             app_filter: widgets.app_filter,
+            kind_filter: widgets.kind_filter,
+            picking: None,
+            open_row: None,
+            advanced: false,
+            shown: None,
+            focus: cx.focus_handle(),
             field_inputs: RefCell::new(HashMap::new()),
             field_subs: RefCell::new(Vec::new()),
             command_input: widgets.command_input,
@@ -320,6 +350,7 @@ impl OctoPadApp {
             _subscriptions: widgets.subscriptions,
         };
         app.close_to_tray(window, cx);
+        window.focus(&app.focus, cx);
         app
     }
 
@@ -379,6 +410,7 @@ impl OctoPadApp {
         let widgets = Widgets::new(&self.snapshot, window, cx);
         for (old, new) in [
             (&self.app_filter, &widgets.app_filter),
+            (&self.kind_filter, &widgets.kind_filter),
             (&self.command_input, &widgets.command_input),
             (&self.rename_input, &widgets.rename_input),
             (&self.preset_input, &widgets.preset_input),
@@ -391,6 +423,7 @@ impl OctoPadApp {
         }
         self.label_input = widgets.label_input;
         self.app_filter = widgets.app_filter;
+        self.kind_filter = widgets.kind_filter;
         self.command_input = widgets.command_input;
         self.rename_input = widgets.rename_input;
         self.preset_input = widgets.preset_input;
@@ -408,6 +441,7 @@ impl OctoPadApp {
         self.window = Some(window.window_handle());
         self.closed = None;
         self.opening = false;
+        window.focus(&self.focus, cx);
         window.activate_window();
     }
 
@@ -817,6 +851,43 @@ impl OctoPadApp {
         cx.notify();
     }
 
+    /// Set the inspector up when it moves to another layer, button or trigger:
+    /// searches and half-made choices belong to the key they were made for.
+    fn follow_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let button = (self.snapshot.mode_index, self.snapshot.selected_button);
+        let before = self.shown.map(|(mode, index, _)| (mode, index));
+        if before != Some(button) {
+            self.trigger_tab = Trigger::Single;
+        }
+        let target = (button.0, button.1, self.trigger_tab);
+        if self.shown == Some(target) {
+            return;
+        }
+        self.shown = Some(target);
+        self.picking = None;
+        self.advanced = false;
+        self.recording = None;
+        self.ha_domain = None;
+        for filter in [&self.app_filter, &self.ha_filter, &self.kind_filter] {
+            filter.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        // A field keeps what is typed in it while it has the keyboard, so it
+        // must not carry over to another key.
+        self.field_subs.borrow_mut().clear();
+        self.field_inputs.borrow_mut().clear();
+        if before.is_some_and(|before| before != button) {
+            window.focus(&self.focus, cx);
+        }
+        // Open what still needs work.
+        self.open_row = self
+            .snapshot
+            .active_button
+            .actions(self.trigger_tab)
+            .iter()
+            .position(|action| !action.is_ready())
+            .map(|index| (self.trigger_tab, index));
+    }
+
     fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
         h_flex()
@@ -1153,9 +1224,11 @@ pub(crate) fn title_case(text: &str) -> String {
 
 impl Render for OctoPadApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_target(window, cx);
         let p = self.palette(cx);
         let page = self.page;
         v_flex()
+            .track_focus(&self.focus)
             .size_full()
             .bg(p.bg())
             .text_color(p.text())

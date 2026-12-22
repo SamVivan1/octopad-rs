@@ -3,11 +3,10 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::{
     Action, Command, Direction, InputLinkPolicy, Level, ModeId, ThemePref, TimingField, Trigger,
@@ -460,7 +459,7 @@ impl OctoPadApp {
                     .child(div().text_sm().text_color(p.text()).child(format!(
                         "{} · {}",
                         trigger.label(),
-                        actions.len()
+                        actions.iter().filter(|action| !action.is_none()).count()
                     )))
                     .child(div().flex_1())
                     .child(
@@ -469,12 +468,18 @@ impl OctoPadApp {
                             .small()
                             .icon(IconName::Plus)
                             .tooltip("Add an action")
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.send(Command::AddAction {
-                                    trigger,
-                                    action: Some(octopad_core::config::default_action("none")),
-                                });
-                                cx.notify();
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                // An empty row is already the place for one.
+                                let actions = app.snapshot.active_button.actions(trigger);
+                                let empty = actions.iter().position(Action::is_none);
+                                if empty.is_none() {
+                                    app.send(Command::AddAction {
+                                        trigger,
+                                        action: None,
+                                    });
+                                }
+                                let row = empty.unwrap_or(actions.len());
+                                app.pick_kind(trigger, row, window, cx);
                             })),
                     ),
             )
@@ -494,8 +499,41 @@ impl OctoPadApp {
     ) -> impl IntoElement {
         let p = self.palette(cx);
         let colour = action_colour(&p, trigger);
-        let kind_label = Action::label_for_kind(&action.kind);
-        let summary = action_summary(action);
+        let at = (trigger, index);
+        let picking = self.picker_row(trigger) == Some(index);
+        let open = !picking && self.open_row == Some(at);
+        let id = |part: &str| format!("{part}-{}-{index}", trigger.as_str());
+
+        let header = h_flex()
+            .items_center()
+            .gap_1()
+            .child(self.row_title(at, action, picking, open, cx))
+            .when(count > 1, |row| {
+                row.child(self.move_button(id("up"), at, -1, index > 0, cx))
+                    .child(self.move_button(id("down"), at, 1, index + 1 < count, cx))
+            })
+            .when(picking && !action.is_none(), |row| {
+                row.child(self.small_button(id("keep"), "Cancel", cx, |app, cx| {
+                    app.picking = None;
+                    cx.notify();
+                }))
+            })
+            // The only row, still empty: there is nothing to remove.
+            .when(count > 1 || !action.is_none(), |row| {
+                row.child(
+                    Button::new(id("del"))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Close)
+                        .tooltip("Remove this action")
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.send(Command::RemoveAction { trigger, index });
+                            app.picking = None;
+                            app.open_row = None;
+                            cx.notify();
+                        })),
+                )
+            });
 
         h_flex()
             .gap_2()
@@ -516,108 +554,145 @@ impl OctoPadApp {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
-                            .child(div().flex_1().min_w_0().child(self.kind_picker(
-                                trigger,
-                                index,
-                                &action.kind,
-                                kind_label,
-                                cx,
-                            )))
-                            .child(self.row_button(
-                                format!("up-{}-{index}", trigger.as_str()),
-                                "↑",
-                                index > 0,
-                                Command::MoveAction {
-                                    trigger,
-                                    index,
-                                    delta: -1,
-                                },
-                                cx,
-                            ))
-                            .child(self.row_button(
-                                format!("down-{}-{index}", trigger.as_str()),
-                                "↓",
-                                index + 1 < count,
-                                Command::MoveAction {
-                                    trigger,
-                                    index,
-                                    delta: 1,
-                                },
-                                cx,
-                            ))
-                            .child(self.row_button(
-                                format!("del-{}-{index}", trigger.as_str()),
-                                "✕",
-                                true,
-                                Command::RemoveAction { trigger, index },
-                                cx,
-                            )),
-                    )
-                    .child(muted_text(&p, summary))
-                    .child(self.action_form(trigger, index, action, window, cx)),
+                    .gap_2()
+                    .child(header)
+                    .when(picking, |row| {
+                        row.child(self.kind_picker(trigger, index, action, cx))
+                    })
+                    .when(open, |row| {
+                        row.child(self.action_form(trigger, index, action, window, cx))
+                            .child(
+                                h_flex().child(
+                                    Button::new(id("kind"))
+                                        .link()
+                                        .xsmall()
+                                        .label("Change to another action…")
+                                        .on_click(cx.listener(move |app, _, window, cx| {
+                                            app.pick_kind(trigger, index, window, cx);
+                                        })),
+                                ),
+                            )
+                    }),
             )
     }
-    fn kind_picker(
+
+    /// What an action does, in one line. Clicking it opens or closes its form.
+    fn row_title(
         &self,
-        trigger: Trigger,
-        index: usize,
-        current: &str,
-        label: &str,
+        at: (Trigger, usize),
+        action: &Action,
+        picking: bool,
+        open: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let entity = cx.entity();
-        let current = current.to_string();
-        Button::new(format!("kind-{}-{index}", trigger.as_str()))
+    ) -> AnyElement {
+        let p = self.palette(cx);
+        let (trigger, index) = at;
+        if picking {
+            return div()
+                .flex_1()
+                .text_sm()
+                .text_color(p.text())
+                .child("Choose an action")
+                .into_any_element();
+        }
+        let empty = action.is_none();
+        let (title, kind) = if empty {
+            ("Choose an action".to_string(), None)
+        } else {
+            let label = Action::label_for_kind(&action.kind);
+            (action_summary(action), Some(label))
+        };
+        let missing = !action.is_ready();
+        Button::new(format!("row-{}-{index}", trigger.as_str()))
             .ghost()
-            .small()
-            .label(label.to_string())
-            .dropdown_caret(true)
-            .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu.min_w(px(200.)).max_h(px(360.)).scrollable(true);
-                for (id, name) in Action::KINDS.iter() {
-                    let id = *id;
-                    let entity = entity.clone();
-                    menu = menu.item(PopupMenuItem::new(*name).checked(id == current).on_click(
-                        move |_, _, cx| {
-                            entity.update(cx, |app, cx| {
-                                app.send(Command::SetAction {
-                                    trigger,
-                                    index,
-                                    action: octopad_core::config::default_action(id),
-                                });
-                                cx.notify();
-                            });
-                        },
-                    ));
+            .flex_1()
+            .min_w_0()
+            .h(px(40.))
+            .px_1()
+            .justify_start()
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .items_center()
+                    .child(Icon::new(crate::kinds::kind_icon(&action.kind)).text_color(p.muted()))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_start()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(if missing { p.color(p.warn) } else { p.text() })
+                                    .child(title),
+                            )
+                            .children(kind.map(|kind| muted_text(&p, kind))),
+                    )
+                    .child(
+                        Icon::new(if open {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .text_color(p.muted()),
+                    ),
+            )
+            .on_click(cx.listener(move |app, _, window, cx| {
+                if empty {
+                    app.pick_kind(trigger, index, window, cx);
+                    return;
                 }
-                menu
-            })
+                app.open_row = (!open).then_some(at);
+                app.picking = None;
+                app.advanced = false;
+                app.recording = None;
+                cx.notify();
+            }))
+            .into_any_element()
     }
-    fn row_button(
+
+    fn move_button(
         &self,
         id: String,
-        label: &'static str,
+        at: (Trigger, usize),
+        delta: i32,
         enabled: bool,
-        command: Command,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let icon = match label {
-            "↑" => IconName::ArrowUp,
-            "↓" => IconName::ArrowDown,
-            _ => IconName::Close,
-        };
+        let (trigger, index) = at;
         Button::new(id)
             .ghost()
             .small()
-            .icon(icon)
+            .icon(if delta < 0 {
+                IconName::ArrowUp
+            } else {
+                IconName::ArrowDown
+            })
+            .tooltip(if delta < 0 {
+                "Run earlier"
+            } else {
+                "Run later"
+            })
             .disabled(!enabled)
             .on_click(cx.listener(move |app, _, _, cx| {
-                app.send(command.clone());
+                app.send(Command::MoveAction {
+                    trigger,
+                    index,
+                    delta,
+                });
+                // The open form goes along with its action.
+                let other = index.saturating_add_signed(delta as isize);
+                app.open_row = app.open_row.map(|(on, row)| match row {
+                    row if on != trigger => (on, row),
+                    row if row == index => (on, other),
+                    row if row == other => (on, index),
+                    row => (on, row),
+                });
+                app.picking = None;
                 cx.notify();
             }))
     }
