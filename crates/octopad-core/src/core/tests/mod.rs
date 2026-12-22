@@ -3,6 +3,7 @@
 mod common;
 mod config;
 mod device;
+mod editing;
 mod hardware;
 mod home_assistant;
 mod lifecycle;

@@ -447,24 +447,23 @@ impl Config {
     }
 }
 
-/// Default action for a type, with no hardcoded data (no HA entity, no app).
+/// Default action for a type, with nothing filled in: an action must not do
+/// something the user never chose. See [`Action::is_ready`].
 pub fn default_action(kind: &str) -> Action {
     match kind {
         "shortcut" => Action::new("shortcut")
-            .with("modifiers", json!(["ctrl", "alt", "shift"]))
-            .with("key", json!("A")),
-        "text" => Action::new("text").with("text", json!("Hello World")),
-        "media" => Action::new("media").with("mediaKey", json!("VOL_UP")),
+            .with("modifiers", json!([]))
+            .with("key", json!("")),
+        "text" => Action::new("text").with("text", json!("")),
+        "media" => Action::new("media").with("mediaKey", json!("")),
         "audio_output" => Action::new("audio_output").with("sinks", json!([])),
         "launch_app" => Action::new("launch_app")
             .with("desktopId", json!(""))
             .with("appName", json!("")),
         "system_action" => Action::new("system_action")
-            .with("presetId", json!("mic_toggle_mute"))
-            .with("presetName", json!("Toggle Microphone Mute")),
-        "bash_script" => {
-            Action::new("bash_script").with("script", json!("msg * \"OctoPad Action!\""))
-        }
+            .with("presetId", json!(""))
+            .with("presetName", json!("")),
+        "bash_script" => Action::new("bash_script").with("script", json!("")),
         "home_assistant" => Action::new("home_assistant")
             .with("domain", json!(""))
             .with("service", json!(""))
@@ -487,11 +486,34 @@ fn title_case(text: &str) -> String {
 }
 
 impl Action {
+    /// False while the action misses something it cannot run without.
+    pub fn is_ready(&self) -> bool {
+        let has = |key: &str| !self.str_field(key).trim().is_empty();
+        match self.kind.as_str() {
+            "shortcut" => has("key"),
+            "text" => !self.str_field("text").is_empty(),
+            "media" => has("mediaKey"),
+            "audio_output" => !self.array_field("sinks").is_empty(),
+            "launch_app" => has("desktopId") || has("path"),
+            "system_action" => has("presetId"),
+            "bash_script" => has("script"),
+            "home_assistant" => {
+                (has("entityId") || has("entity_id") || has("domain"))
+                    && (has("service") || !self.fields.contains_key("service"))
+            }
+            "ha_webhook" => has("url"),
+            _ => true,
+        }
+    }
+
     /// A one-line description of what the action does, for key cards and rows.
     /// Typed text is never shown: it is often a password.
     pub fn summary(&self) -> String {
         match self.kind.as_str() {
             "none" | "" => "Nothing".into(),
+            "launch_app" if !self.is_ready() => "Pick an app".into(),
+            "home_assistant" if !self.is_ready() => "Pick an entity".into(),
+            _ if !self.is_ready() => "Not set up yet".into(),
             "shortcut" => {
                 let mut parts = self.strings_field("modifiers");
                 parts.push(self.str_field("key").to_string());
@@ -509,7 +531,10 @@ impl Action {
             "media" => self.str_field("mediaKey").replace('_', " "),
             "audio_output" => format!("{} sinks", self.array_field("sinks").len()),
             "launch_app" => match self.str_field("appName") {
-                "" => "Pick an app".into(),
+                "" => match self.str_field("desktopId") {
+                    "" => self.str_field("path").into(),
+                    path => path.into(),
+                },
                 name => name.into(),
             },
             "system_action" => match self.str_field("presetName") {
@@ -519,7 +544,9 @@ impl Action {
             "bash_script" => self.str_field("script").chars().take(32).collect(),
             "home_assistant" => {
                 match (self.str_field("friendlyName"), self.str_field("entityId")) {
-                    ("", "") => "Pick an entity".into(),
+                    ("", "") => {
+                        format!("{}.{}", self.str_field("domain"), self.str_field("service"))
+                    }
                     ("", entity) => entity.into(),
                     (name, _) => name.into(),
                 }
@@ -558,6 +585,7 @@ impl Action {
                     (name, _) => name.to_string(),
                 }
             }
+            other if !self.is_ready() => Action::label_for_kind(other).to_string(),
             _ => self.summary(),
         };
         Some(label)
