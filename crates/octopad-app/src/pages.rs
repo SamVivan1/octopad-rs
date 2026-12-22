@@ -19,10 +19,38 @@ use crate::theme::Palette;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Buttons,
-    Console,
     Profiles,
     Settings,
+}
+
+/// The parts of the Settings page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    General,
+    Pad,
+    HomeAssistant,
     Updates,
+    Console,
+}
+
+impl SettingsTab {
+    const ALL: [Self; 5] = [
+        Self::General,
+        Self::Pad,
+        Self::HomeAssistant,
+        Self::Updates,
+        Self::Console,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Pad => "Pad",
+            Self::HomeAssistant => "Home Assistant",
+            Self::Updates => "Updates",
+            Self::Console => "Console",
+        }
+    }
 }
 
 fn card(p: &Palette) -> Div {
@@ -34,6 +62,17 @@ fn card(p: &Palette) -> Div {
         .shadow(p.raised(5.))
         .p_4()
         .gap_3()
+}
+
+/// The scrolling column of one settings tab.
+fn settings_body(id: &'static str) -> gpui_kit::component::scroll::Scrollable<Stateful<Div>> {
+    v_flex()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .p_4()
+        .gap_3()
+        .overflow_y_scrollbar()
 }
 
 pub(crate) fn muted_text(p: &Palette, text: impl Into<SharedString>) -> impl IntoElement {
@@ -888,11 +927,7 @@ impl OctoPadApp {
             }))
     }
     // ---------------------------------------------------------------- console
-    pub(crate) fn page_console(
-        &self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn page_console(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
         let lines = self.console.clone();
         let paused = self.console_paused;
@@ -923,7 +958,6 @@ impl OctoPadApp {
                 h_flex()
                     .items_center()
                     .gap_3()
-                    .child(div().text_lg().text_color(p.text()).child("Console"))
                     .child(pill(
                         &p,
                         if self.snapshot.serial.connected {
@@ -1260,20 +1294,51 @@ impl OctoPadApp {
     // --------------------------------------------------------------- settings
     pub(crate) fn page_settings(
         &self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let p = self.palette(cx);
-        let config = &self.snapshot.config;
-
+        let tab = self.settings_tab;
+        let pending = self.snapshot.updates.pending_count();
+        let labels = SettingsTab::ALL.map(|tab| {
+            if tab == SettingsTab::Updates && pending > 0 {
+                format!("{} · {pending}", tab.label())
+            } else {
+                tab.label().to_string()
+            }
+        });
         v_flex()
-            .id("settings-page")
             .flex_1()
             .min_h_0()
-            .p_4()
-            .gap_3()
-            .overflow_y_scrollbar()
-            .child(div().text_lg().text_color(p.text()).child("Settings"))
+            .child(
+                h_flex().p_4().pb_0().child(
+                    TabBar::new("settings-tabs")
+                        .segmented()
+                        .selected_index(
+                            SettingsTab::ALL
+                                .iter()
+                                .position(|other| *other == tab)
+                                .unwrap_or(0),
+                        )
+                        .on_click(cx.listener(|app, index: &usize, _, cx| {
+                            app.settings_tab = SettingsTab::ALL[*index];
+                            cx.notify();
+                        }))
+                        .children(labels),
+                ),
+            )
+            .child(match tab {
+                SettingsTab::General => self.settings_general(cx).into_any_element(),
+                SettingsTab::Pad => self.settings_pad(cx).into_any_element(),
+                SettingsTab::HomeAssistant => self.settings_ha(cx).into_any_element(),
+                SettingsTab::Updates => self.page_updates(window, cx).into_any_element(),
+                SettingsTab::Console => self.page_console(window, cx).into_any_element(),
+            })
+    }
+
+    /// How the window looks, and what this is.
+    fn settings_general(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        settings_body("settings-general")
             .child(
                 card(&p)
                     .child(div().text_sm().child("Appearance"))
@@ -1285,172 +1350,22 @@ impl OctoPadApp {
             )
             .child(
                 card(&p)
-                    .child(div().text_sm().child("Timings"))
+                    .child(div().text_sm().child("About OctoPad"))
                     .child(muted_text(
                         &p,
-                        "Sent to the pad; the firmware treats these as authoritative.",
-                    ))
-                    .child(self.timing_row(
-                        "Debounce",
-                        TimingField::DebounceMs,
-                        config.debounce_ms,
-                        5,
-                        1,
-                        cx,
-                    ))
-                    .child(self.timing_row(
-                        "Click window",
-                        TimingField::ClickTimeoutMs,
-                        config.click_timeout_ms,
-                        10,
-                        10,
-                        cx,
-                    ))
-                    .child(self.timing_row(
-                        "Hold threshold",
-                        TimingField::HoldTimeoutMs,
-                        config.hold_timeout_ms,
-                        10,
-                        10,
-                        cx,
+                        &format!(
+                            "OctoPad v{}. Native app for an 8-key macropad with Home Assistant and local actions. MIT License - SamVivan and the OctoPad contributors.",
+                            self.snapshot.app_version
+                        ),
                     )),
             )
-            .child(
-                card(&p)
-                    .child(div().text_sm().child("Connection"))
-                    .child(muted_text(
-                        &p,
-                        "Only the active link runs actions, so a press cannot fire twice when USB and Bluetooth are both connected.",
-                    ))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(muted_text(&p, "Input link"))
-                            .child(div().flex_1())
-                            .child(self.link_segment(cx)),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(muted_text(&p, "Active input"))
-                            .child(div().flex_1())
-                            .child(pill(
-                                &p,
-                                if self.snapshot.links.active.is_some() { p.ok } else { p.muted },
-                                &self
-                                    .snapshot
-                                    .links
-                                    .active
-                                    .map(|link| link.label().to_string())
-                                    .unwrap_or_else(|| "None".into()),
-                            )),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(self.action_button(
-                                "release-usb",
-                                "Release USB",
-                                false,
-                                Command::ReleaseUsb,
-                                cx,
-                            ))
-                            .child(self.action_button(
-                                "reconnect-usb",
-                                "Reconnect USB",
-                                false,
-                                Command::ReconnectUsb,
-                                cx,
-                            ))
-                            .child(self.action_button(
-                                "sync-actions",
-                                "Sync actions to pad",
-                                false,
-                                Command::SyncFirmwareActions,
-                                cx,
-                            )),
-                    ),
-            )
-            .child(
-                card(&p)
-                    .child(div().text_sm().child("Home Assistant"))
-                    .child(muted_text(
-                        &p,
-                        "The token is stored in ha_config.json only, never in the profile.",
-                    ))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(muted_text(&p, "Status"))
-                            .child(div().flex_1())
-                            .child({
-                                let (health, text) = crate::tray::ha_label(&self.snapshot.ha);
-                                let colour = match health {
-                                    crate::tray::HaHealth::Connected => p.ok,
-                                    crate::tray::HaHealth::Checking => p.warn,
-                                    crate::tray::HaHealth::Disconnected => p.err,
-                                    crate::tray::HaHealth::NotConfigured => p.muted,
-                                };
-                                pill(&p, colour, text)
-                            }),
-                    )
-                    .child(muted_text(&p, &self.snapshot.ha.message))
-                    .child(muted_text(&p, "URL"))
-                    .child(Input::new(&self.ha_url_input))
-                    .child(muted_text(&p, "Long-lived access token"))
-                    .child(Input::new(&self.ha_token_input))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(self.small_button("ha-save", "Save and test", cx, |app, cx| {
-                                let url = app.ha_url_input.read(cx).value().to_string();
-                                let token = app.ha_token_input.read(cx).value().to_string();
-                                app.send(Command::SetHaCredentials { url, token });
-                                cx.notify();
-                            }))
-                            .child(self.action_button(
-                                "ha-test",
-                                "Test connection",
-                                false,
-                                Command::TestHaConnection,
-                                cx,
-                            )),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(muted_text(
-                                &p,
-                                &format!(
-                                    "{} entities ({})",
-                                    self.snapshot.ha.entity_count, self.snapshot.ha.entity_source
-                                ),
-                            ))
-                            .child(div().flex_1())
-                            .child(self.action_button(
-                                "ha-reload",
-                                "Reload entities",
-                                false,
-                                Command::ReloadEntities { force: true },
-                                cx,
-                            )),
-                    ),
-            )
-            .child(
-                card(&p)
-                    .child(div().text_sm().child("Host keymap"))
-                    .child(muted_text(
-                        &p,
-                        "The pad keeps two keymaps, one per paired machine. Choose which one this machine owns.",
-                    ))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(self.host_segment(cx)),
-                    ),
-            )
+    }
+
+    /// The pad: what it is, how it is connected and how it reads a press.
+    fn settings_pad(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let config = &self.snapshot.config;
+        settings_body("settings-pad")
             .child(
                 card(&p)
                     .child(div().text_sm().child("Device"))
@@ -1560,15 +1475,179 @@ impl OctoPadApp {
             )
             .child(
                 card(&p)
-                    .child(div().text_sm().child("About OctoPad"))
+                    .child(div().text_sm().child("Connection"))
                     .child(muted_text(
                         &p,
-                        &format!(
-                            "OctoPad v{}. Native app for an 8-key macropad with Home Assistant and local actions. MIT License - SamVivan and the OctoPad contributors.",
-                            self.snapshot.app_version
-                        ),
+                        "Only the active link runs actions, so a press cannot fire twice when USB and Bluetooth are both connected.",
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(muted_text(&p, "Input link"))
+                            .child(div().flex_1())
+                            .child(self.link_segment(cx)),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(muted_text(&p, "Active input"))
+                            .child(div().flex_1())
+                            .child(pill(
+                                &p,
+                                if self.snapshot.links.active.is_some() { p.ok } else { p.muted },
+                                &self
+                                    .snapshot
+                                    .links
+                                    .active
+                                    .map(|link| link.label().to_string())
+                                    .unwrap_or_else(|| "None".into()),
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(self.action_button(
+                                "release-usb",
+                                "Release USB",
+                                false,
+                                Command::ReleaseUsb,
+                                cx,
+                            ))
+                            .child(self.action_button(
+                                "reconnect-usb",
+                                "Reconnect USB",
+                                false,
+                                Command::ReconnectUsb,
+                                cx,
+                            ))
+                            .child(self.action_button(
+                                "sync-actions",
+                                "Sync actions to pad",
+                                false,
+                                Command::SyncFirmwareActions,
+                                cx,
+                            )),
+                    ),
+            )
+            .child(
+                card(&p)
+                    .child(div().text_sm().child("Timings"))
+                    .child(muted_text(
+                        &p,
+                        "Sent to the pad; the firmware treats these as authoritative.",
+                    ))
+                    .child(self.timing_row(
+                        "Debounce",
+                        TimingField::DebounceMs,
+                        config.debounce_ms,
+                        5,
+                        1,
+                        cx,
+                    ))
+                    .child(self.timing_row(
+                        "Click window",
+                        TimingField::ClickTimeoutMs,
+                        config.click_timeout_ms,
+                        10,
+                        10,
+                        cx,
+                    ))
+                    .child(self.timing_row(
+                        "Hold threshold",
+                        TimingField::HoldTimeoutMs,
+                        config.hold_timeout_ms,
+                        10,
+                        10,
+                        cx,
                     )),
             )
+            .child(
+                card(&p)
+                    .child(div().text_sm().child("Host keymap"))
+                    .child(muted_text(
+                        &p,
+                        "The pad keeps two keymaps, one per paired machine. Choose which one this machine owns.",
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(self.host_segment(cx)),
+                    ),
+            )
+    }
+
+    /// The Home Assistant server.
+    fn settings_ha(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        settings_body("settings-ha").child(
+            card(&p)
+                .child(div().text_sm().child("Home Assistant"))
+                .child(muted_text(
+                    &p,
+                    "The token is stored in ha_config.json only, never in the profile.",
+                ))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(muted_text(&p, "Status"))
+                        .child(div().flex_1())
+                        .child({
+                            let (health, text) = crate::tray::ha_label(&self.snapshot.ha);
+                            let colour = match health {
+                                crate::tray::HaHealth::Connected => p.ok,
+                                crate::tray::HaHealth::Checking => p.warn,
+                                crate::tray::HaHealth::Disconnected => p.err,
+                                crate::tray::HaHealth::NotConfigured => p.muted,
+                            };
+                            pill(&p, colour, text)
+                        }),
+                )
+                .child(muted_text(&p, &self.snapshot.ha.message))
+                .child(muted_text(&p, "URL"))
+                .child(Input::new(&self.ha_url_input))
+                .child(muted_text(&p, "Long-lived access token"))
+                .child(Input::new(&self.ha_token_input))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            self.small_button("ha-save", "Save and test", cx, |app, cx| {
+                                let url = app.ha_url_input.read(cx).value().to_string();
+                                let token = app.ha_token_input.read(cx).value().to_string();
+                                app.send(Command::SetHaCredentials { url, token });
+                                cx.notify();
+                            }),
+                        )
+                        .child(self.action_button(
+                            "ha-test",
+                            "Test connection",
+                            false,
+                            Command::TestHaConnection,
+                            cx,
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(muted_text(
+                            &p,
+                            &format!(
+                                "{} entities ({})",
+                                self.snapshot.ha.entity_count, self.snapshot.ha.entity_source
+                            ),
+                        ))
+                        .child(div().flex_1())
+                        .child(self.action_button(
+                            "ha-reload",
+                            "Reload entities",
+                            false,
+                            Command::ReloadEntities { force: true },
+                            cx,
+                        )),
+                ),
+        )
     }
 
     fn timing_row(
@@ -1669,11 +1748,7 @@ impl OctoPadApp {
             .children(["Host 1", "Host 2"])
     }
     // ---------------------------------------------------------------- updates
-    pub(crate) fn page_updates(
-        &self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn page_updates(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
         let updates = &self.snapshot.updates;
         let busy = matches!(
@@ -1767,7 +1842,6 @@ impl OctoPadApp {
             .min_h_0()
             .p_4()
             .gap_3()
-            .child(div().text_lg().text_color(p.text()).child("Updates"))
             .child(
                 card(&p)
                     .child(row("Application", format!("v{}", self.snapshot.app_version)))

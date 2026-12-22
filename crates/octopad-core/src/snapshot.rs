@@ -134,7 +134,7 @@ impl UpdateState {
             (None, None) => "an update".into(),
         };
         Some(format!(
-            "Update available: {what}. Open Updates to install."
+            "Update available: {what}. Open Settings, Updates to install."
         ))
     }
 
@@ -261,7 +261,7 @@ mod update_headline_tests {
         state.firmware_version = Some("2.10.0".into());
         assert_eq!(
             state.headline().as_deref(),
-            Some("Update available: pad firmware 2.10.0. Open Updates to install.")
+            Some("Update available: pad firmware 2.10.0. Open Settings, Updates to install.")
         );
         state.app_version = Some("0.2.0".into());
         assert!(

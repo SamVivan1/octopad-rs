@@ -33,6 +33,7 @@ checked: "builds and starts" is not parity.
 | M8-22 | done | claude | 2026-12-22 | Copy, swap and clear keys | drag a key onto another to swap them, right click to copy, paste or clear, click an S/D/H dot to open that trigger; tests for the three commands and B1 |
 | M8-23 | done | claude | 2026-12-22 | Walk the window with the keyboard | arrows select keys, Ctrl+1, Ctrl+2, … open the pages; tests for both maps |
 | M8-24 | done | claude | 2026-12-22 | Say when the window and the pad show different layers | "The pad is on Desktop" with "Back to the pad" replaces a toggle that switched itself off; the rule itself is tested since M8-14 |
+| M8-25 | done | claude | 2026-12-22 | Three pages instead of five | Console and Updates are tabs of Settings, next to General, Pad and Home Assistant; About opens what it names |
 
 ## Not parity, on purpose
 
@@ -46,6 +47,7 @@ checked: "builds and starts" is not parity.
 - The Python editor does not say which actions work without the app; here they are marked (M8-20).
 - The Python editor has no way to select a key by pressing it; it is new here (M8-21).
 - The Python editor cannot copy, swap or clear a key; here it can (M8-22).
+- The Python window has Console and Updates in its sidebar; here they are tabs of Settings (M8-25).
 
 ## Log
 
@@ -93,3 +95,4 @@ checked: "builds and starts" is not parity.
 | 2026-12-22 | M8-22 | claude | `SwapButtons`, `PasteButton` and `ClearButton` move the name and actions, never the index or pin, and are undo steps. The window keeps the copied key as a clipboard, so pasting works across layers and is not changed by later edits. |
 | 2026-12-22 | M8-23 | claude | The window root now holds the keyboard while no field does. Arrows act only then, so they still move the cursor in a field. |
 | 2026-12-22 | M8-24 | claude | Choosing the other layer stops following, as before; only now the window says so. When both agree the control is a quiet toggle. |
+| 2026-12-22 | M8-25 | claude | Settings was one long scroll and "About" opened its top while About was at the bottom. The update badge moved to Settings and its Updates tab. |

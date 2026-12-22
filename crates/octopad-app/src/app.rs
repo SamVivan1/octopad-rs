@@ -23,7 +23,7 @@ use octopad_core::{
     Command, Core, CoreOptions, Direction, Event, Level, Snapshot, ThemePref, Trigger, Update,
 };
 
-use crate::pages::Page;
+use crate::pages::{Page, SettingsTab};
 use crate::theme::{Palette, palette};
 use crate::tray::{Tray, TrayAction};
 
@@ -188,6 +188,7 @@ pub struct OctoPadApp {
     seen_press: u64,
     flash: Option<PressFlash>,
     pub(crate) page: Page,
+    pub(crate) settings_tab: SettingsTab,
     pub(crate) sidebar_collapsed: bool,
     pub(crate) console: Vec<(Direction, String)>,
     pub(crate) message: Option<(Level, String)>,
@@ -319,6 +320,7 @@ impl OctoPadApp {
             flash: None,
             snapshot,
             page: Page::Buttons,
+            settings_tab: SettingsTab::General,
             sidebar_collapsed: false,
             console: Vec::new(),
             message: None,
@@ -1095,6 +1097,7 @@ impl OctoPadApp {
                 }
                 menu.separator()
                     .item(Self::menu_item(&entity, "About OctoPad", |app, cx| {
+                        app.settings_tab = SettingsTab::General;
                         app.go(Page::Settings, cx)
                     }))
             });
@@ -1183,9 +1186,9 @@ impl OctoPadApp {
             let item = SidebarMenuItem::new(label)
                 .icon(icon)
                 .active(self.page == page);
-            // A badge on Updates while something can be installed, in the
+            // A badge on Settings (Updates is in it) while something can be installed, in the
             // accent colour so it stands out from the other entries.
-            let item = if page == Page::Updates && pending > 0 {
+            let item = if page == Page::Settings && pending > 0 {
                 let accent = p.accent;
                 item.suffix(move |_, _| {
                     div()
@@ -1228,12 +1231,10 @@ impl OctoPadApp {
 }
 
 /// The pages in the order of the sidebar and of Ctrl+1, Ctrl+2, ...
-const PAGES: [(Page, &str, IconName); 5] = [
+const PAGES: [(Page, &str, IconName); 3] = [
     (Page::Buttons, "Buttons", IconName::LayoutDashboard),
-    (Page::Console, "Console", IconName::SquareTerminal),
     (Page::Profiles, "Profiles", IconName::Folder),
     (Page::Settings, "Settings", IconName::Settings),
-    (Page::Updates, "Updates", IconName::ArrowDown),
 ];
 
 fn page_for_digit(key: &str) -> Option<Page> {
@@ -1343,10 +1344,8 @@ impl Render for OctoPadApp {
                             .flex_col()
                             .child(match page {
                                 Page::Buttons => self.page_buttons(window, cx).into_any_element(),
-                                Page::Console => self.page_console(window, cx).into_any_element(),
                                 Page::Profiles => self.page_profiles(window, cx).into_any_element(),
                                 Page::Settings => self.page_settings(window, cx).into_any_element(),
-                                Page::Updates => self.page_updates(window, cx).into_any_element(),
                             })
                             .with_animation(
                                 ("page", page as usize),

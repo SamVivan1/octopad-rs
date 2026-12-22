@@ -442,7 +442,7 @@ The project has a hard split between the rules and the window:
 crates/
   octopad-core/   device protocol, configuration, links, storage, actions, updates
                   (no UI crate)
-  octopad-app/    GPUI window: header, sidebar and five pages (no rules)
+  octopad-app/    GPUI window: header, sidebar and three pages (no rules)
 docs/
   architecture.md       how the split works, and why
   protocol.md           the pad protocol over USB and Bluetooth
