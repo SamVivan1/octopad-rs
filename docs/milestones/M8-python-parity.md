@@ -32,6 +32,7 @@ checked: "builds and starts" is not parity.
 | M8-21 | done | claude | 2026-12-22 | Find a key by pressing it | "Find a key" makes a press on the pad select its key and trigger and run nothing; tests for the selection, the job queue and the pad commands |
 | M8-22 | done | claude | 2026-12-22 | Copy, swap and clear keys | drag a key onto another to swap them, right click to copy, paste or clear, click an S/D/H dot to open that trigger; tests for the three commands and B1 |
 | M8-23 | done | claude | 2026-12-22 | Walk the window with the keyboard | arrows select keys, Ctrl+1, Ctrl+2, … open the pages; tests for both maps |
+| M8-24 | done | claude | 2026-12-22 | Say when the window and the pad show different layers | "The pad is on Desktop" with "Back to the pad" replaces a toggle that switched itself off; the rule itself is tested since M8-14 |
 
 ## Not parity, on purpose
 
@@ -91,3 +92,4 @@ checked: "builds and starts" is not parity.
 | 2026-12-22 | M8-21 | claude | The pad types text and shortcuts itself once the app granted `padtype`, so the app also withdraws it (`CAPS:`) while picking and grants it again after. The window ends the mode when it loses focus, hides or leaves the Buttons page, so the keys cannot stay dead by accident. B1 still switches layer and host: the firmware owns it. |
 | 2026-12-22 | M8-22 | claude | `SwapButtons`, `PasteButton` and `ClearButton` move the name and actions, never the index or pin, and are undo steps. The window keeps the copied key as a clipboard, so pasting works across layers and is not changed by later edits. |
 | 2026-12-22 | M8-23 | claude | The window root now holds the keyboard while no field does. Arrows act only then, so they still move the cursor in a field. |
+| 2026-12-22 | M8-24 | claude | Choosing the other layer stops following, as before; only now the window says so. When both agree the control is a quiet toggle. |

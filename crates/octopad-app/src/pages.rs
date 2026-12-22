@@ -116,7 +116,6 @@ impl OctoPadApp {
             .child(self.inspector(window, cx))
     }
     fn mode_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette(cx);
         let active = self.snapshot.mode_index;
         h_flex()
             .gap_2()
@@ -133,30 +132,56 @@ impl OctoPadApp {
                     }))
                     .children(["Desktop", "Home Assistant"]),
             )
-            .children(self.snapshot.device.pad_mode.map(|mode| {
-                // The layer the pad itself is on, which the tab may not show.
-                let label = match mode {
-                    ModeId::Desktop => "Pad: Desktop",
-                    ModeId::Ha => "Pad: Home Assistant",
-                };
-                pill(&p, p.ok, label)
-            }))
-            .child(self.small_button(
-                "follow-pad",
-                if self.snapshot.follow_pad {
-                    "Follow pad: on"
-                } else {
-                    "Follow pad: off"
-                },
-                cx,
-                |app, cx| {
-                    let follow = !app.snapshot.follow_pad;
-                    app.send(Command::SetFollowPad { follow });
-                    cx.notify();
-                },
-            ))
+            .child(self.follow_control(cx))
             .child(div().flex_1())
             .child(self.pick_button(cx))
+    }
+
+    /// Whether the shown layer follows the pad. Picking the other layer stops
+    /// that (see `SetMode`), so say so and offer the way back.
+    fn follow_control(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette(cx);
+        let follow = self.snapshot.follow_pad;
+        let away = self
+            .snapshot
+            .device
+            .pad_mode
+            .filter(|mode| mode.index() != self.snapshot.mode_index as usize);
+        let Some(mode) = away else {
+            return Button::new("follow-pad")
+                .small()
+                .ghost()
+                .label(if follow {
+                    "Follows the pad"
+                } else {
+                    "Does not follow the pad"
+                })
+                .tooltip(if follow {
+                    "This view switches layer together with the pad. Click to stop."
+                } else {
+                    "Click to switch layer here together with the pad."
+                })
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.send(Command::SetFollowPad { follow: !follow });
+                    cx.notify();
+                }))
+                .into_any_element();
+        };
+        let name = match mode {
+            ModeId::Desktop => "Desktop",
+            ModeId::Ha => "Home Assistant",
+        };
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(pill(&p, p.warn, &format!("The pad is on {name}")))
+            .child(
+                self.small_button("follow-back", "Back to the pad", cx, |app, cx| {
+                    app.send(Command::SetFollowPad { follow: true });
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
     }
 
     /// Find a key by pressing it on the pad instead of looking for it here.
