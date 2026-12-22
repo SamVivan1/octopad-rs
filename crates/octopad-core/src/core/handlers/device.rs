@@ -12,6 +12,15 @@ use crate::core::state::AppState;
 pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Event> {
     let mut events = Vec::new();
     match command {
+        Command::SetPickMode { on } => {
+            state.pick_mode = on;
+            // The pad types text and shortcuts on its own while it may.
+            if state.padtype_offered {
+                let wanted = if on { "" } else { crate::protocol::CAP_PADTYPE };
+                // No pad to tell: it asks for nothing when it comes back.
+                events.extend(state.send_line(&crate::protocol::caps_command(wanted)).ok());
+            }
+        }
         Command::SetLinkConnected { link, connected } => {
             state.links.set_connected(link, connected);
             let (slot, active) = match link {

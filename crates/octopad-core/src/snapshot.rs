@@ -206,6 +206,8 @@ pub struct Snapshot {
     pub theme: ThemePref,
     /// The editor's layer tab follows the layer the pad is on.
     pub follow_pad: bool,
+    /// Presses select keys instead of running them.
+    pub pick_mode: bool,
     /// The latest physical press, for the window to flash a key.
     pub last_press: Option<PadPress>,
 }
@@ -240,6 +242,7 @@ impl Default for Snapshot {
             updates: UpdateState::default(),
             theme: ThemePref::default(),
             follow_pad: true,
+            pick_mode: false,
             last_press: None,
         }
     }

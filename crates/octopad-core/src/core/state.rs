@@ -62,6 +62,9 @@ pub(super) struct AppState {
     pub(super) theme: crate::snapshot::ThemePref,
     /// The layer tab follows the layer the pad is on.
     pub(super) follow_pad: bool,
+    pub(super) pick_mode: bool,
+    /// The pad can type text and shortcuts itself (`caps=padtype`).
+    pub(super) padtype_offered: bool,
     /// The latest accepted press and how many there have been.
     pub(super) last_press: Option<crate::snapshot::PadPress>,
     /// When `INFO` was last asked for by the background poll.
@@ -193,6 +196,8 @@ impl AppState {
             ble_initial: Arc::new(Mutex::new(Vec::new())),
             theme,
             follow_pad,
+            pick_mode: false,
+            padtype_offered: false,
             last_press: None,
             last_info_poll: None,
             silent_info_until: None,
@@ -339,6 +344,7 @@ impl AppState {
             updates: self.update_rt.state(),
             theme: self.theme,
             follow_pad: self.follow_pad,
+            pick_mode: self.pick_mode,
             last_press: self.last_press,
         }
     }
@@ -453,7 +459,8 @@ impl AppState {
             | Command::SavePreset { .. }
             | Command::ApplyUserPreset { .. }
             | Command::DeleteUserPreset { .. } => handlers::presets::handle(self, command),
-            Command::SetLinkConnected { .. }
+            Command::SetPickMode { .. }
+            | Command::SetLinkConnected { .. }
             | Command::SetHostSlot { .. }
             | Command::SwitchHost { .. }
             | Command::RenameDevice { .. }

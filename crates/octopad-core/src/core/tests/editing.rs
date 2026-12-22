@@ -145,3 +145,46 @@ fn trying_an_action_runs_the_unsaved_one_once() {
     state.flush_jobs();
     assert!(jobs.try_recv().is_err());
 }
+
+#[test]
+fn in_pick_mode_a_press_selects_its_key_and_runs_nothing() {
+    let (mut state, wire) = connected_state();
+    let jobs = jobs_channel(&mut state);
+    state.links.set_connected(TransportLink::Wired, true);
+    state.on_line(
+        TransportLink::Wired,
+        "INFO:name=P,mode=DESKTOP,host=1,proto=2,version=2.10.1,caps=padtype,capson=padtype".into(),
+    );
+    bind(&mut state, 1, 4, Trigger::Hold, vec![Action::new("delay")]);
+
+    state.apply(Command::SetPickMode { on: true });
+    // The pad must not type its text and shortcuts either.
+    assert_eq!(wire.lock().unwrap().last().unwrap(), "CAPS:");
+    let info = "INFO:name=P,mode=DESKTOP,host=1,proto=2,version=2.10.1,caps=padtype,capson=";
+    let sent = wire.lock().unwrap().len();
+    state.on_line(TransportLink::Wired, info.into());
+    assert_eq!(wire.lock().unwrap().len(), sent, "not asked for again yet");
+
+    state.on_line(TransportLink::Wired, "[HA] Button 5 -> HOLD".into());
+    state.flush_jobs();
+    assert!(jobs.try_recv().is_err());
+    let snapshot = state.snapshot();
+    assert_eq!((snapshot.mode_index, snapshot.selected_button), (1, 4));
+    assert!(snapshot.pick_mode);
+
+    state.apply(Command::SetPickMode { on: false });
+    assert_eq!(wire.lock().unwrap().last().unwrap(), "CAPS:padtype");
+    state.on_line(TransportLink::Wired, "[HA] Button 5 -> SINGLE".into());
+    state.on_line(TransportLink::Wired, "[HA] Button 5 -> HOLD".into());
+    state.flush_jobs();
+    assert!(jobs.try_recv().is_ok(), "presses run again");
+}
+
+#[test]
+fn pick_mode_sends_nothing_to_a_pad_without_capabilities() {
+    let (mut state, wire) = connected_state();
+    let sent = wire.lock().unwrap().len();
+    state.apply(Command::SetPickMode { on: true });
+    state.apply(Command::SetPickMode { on: false });
+    assert_eq!(wire.lock().unwrap().len(), sent);
+}

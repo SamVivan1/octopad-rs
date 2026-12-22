@@ -127,7 +127,8 @@ impl AppState {
                 .caps_on
                 .iter()
                 .any(|c| c == crate::protocol::CAP_PADTYPE);
-            if offered && !on {
+            self.padtype_offered = offered;
+            if offered && !on && !self.pick_mode {
                 events.extend(
                     self.send_line(&crate::protocol::caps_command(crate::protocol::CAP_PADTYPE))
                         .ok(),
@@ -335,10 +336,25 @@ impl AppState {
         let events = vec![
             info_console(format!(
                 "[PRESS] {what}{}",
-                if pad_typed { " (typed by the pad)" } else { "" }
+                if pad_typed {
+                    " (typed by the pad)"
+                } else if self.pick_mode {
+                    " (selected, not run)"
+                } else {
+                    ""
+                }
             )),
             Event::ButtonPressed { link, press },
         ];
+        if self.pick_mode {
+            // The user is pointing at a key, on whichever layer it is.
+            let mode = press.mode.index() as u8;
+            self.mode_index = mode;
+            self.config.active_mode_index = mode;
+            self.selected_button = press.index;
+            self.undo_group = None;
+            return events;
+        }
         if pad_typed {
             // The pad already did it; running it here would type twice.
             return events;

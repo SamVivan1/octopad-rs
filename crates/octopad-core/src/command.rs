@@ -124,6 +124,11 @@ pub enum Command {
     SetFollowPad {
         follow: bool,
     },
+    /// While on, a press on the pad selects its key and runs nothing. The
+    /// window turns it off when it loses sight of the user.
+    SetPickMode {
+        on: bool,
+    },
     SetLinkConnected {
         link: TransportLink,
         connected: bool,
@@ -220,6 +225,7 @@ impl Command {
             Self::SetInputLink { .. } => "setInputLink",
             Self::SetTheme { .. } => "setTheme",
             Self::SetFollowPad { .. } => "setFollowPad",
+            Self::SetPickMode { .. } => "setPickMode",
             Self::SetLinkConnected { .. } => "setLinkConnected",
             Self::SetHostSlot { .. } => "setHostSlot",
             Self::SwitchHost { .. } => "switchHost",

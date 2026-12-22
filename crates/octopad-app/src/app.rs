@@ -97,6 +97,12 @@ impl Widgets {
                 cx.notify();
             }
         });
+        // Someone who left the window wants their keys to work again.
+        let activation = cx.observe_window_activation(window, |app, window, _| {
+            if !window.is_window_active() {
+                app.stop_picking();
+            }
+        });
         let label_input = cx.new(|cx| InputState::new(window, cx).placeholder("Button label"));
         let app_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter applications"));
@@ -123,6 +129,7 @@ impl Widgets {
         let ha_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search entities"));
         let subscriptions = vec![
             appearance,
+            activation,
             cx.subscribe(&ha_filter, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -207,6 +214,8 @@ pub struct OctoPadApp {
     pub(crate) advanced: bool,
     /// The layer, button and trigger the inspector was last set up for.
     shown: Option<(u8, u8, Trigger)>,
+    /// The trigger to show once this button is the selected one.
+    pub(crate) wanted: Option<(u8, Trigger)>,
     /// Holds the keyboard while no field does, so the window's keys work.
     pub(crate) focus: FocusHandle,
     /// One text input per (trigger, row, field) of the open action forms.
@@ -323,6 +332,7 @@ impl OctoPadApp {
             open_row: None,
             advanced: false,
             shown: None,
+            wanted: None,
             focus: cx.focus_handle(),
             field_inputs: RefCell::new(HashMap::new()),
             field_subs: RefCell::new(Vec::new()),
@@ -360,6 +370,7 @@ impl OctoPadApp {
     /// close: this keeps the app alive without it and returns `true`, and the
     /// caller closes the window.
     fn hide_to_tray(app: &WeakEntity<Self>, window: &mut Window, cx: &mut App) -> bool {
+        app.update(cx, |app, _| app.stop_picking()).ok();
         if crate::shell::hide(window) {
             return false;
         }
@@ -459,6 +470,21 @@ impl OctoPadApp {
 
     pub(crate) fn send(&self, command: Command) {
         self.core.send(command);
+    }
+
+    fn stop_picking(&self) {
+        if self.snapshot.pick_mode {
+            self.send(Command::SetPickMode { on: false });
+        }
+    }
+
+    /// Open a page.
+    pub(crate) fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page != Page::Buttons {
+            self.stop_picking();
+        }
+        self.page = page;
+        cx.notify();
     }
 
     pub(crate) fn palette(&self, cx: &Context<Self>) -> Palette {
@@ -779,6 +805,10 @@ impl OctoPadApp {
             return;
         }
         self.seen_press = press.seq;
+        if self.snapshot.pick_mode {
+            // Open what was pressed: the key and how it was pressed.
+            self.wanted = Some((press.index, press.trigger));
+        }
         self.flash = Some(PressFlash {
             mode: press.mode.index() as u8,
             index: press.index,
@@ -858,7 +888,11 @@ impl OctoPadApp {
     fn follow_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let button = (self.snapshot.mode_index, self.snapshot.selected_button);
         let before = self.shown.map(|(mode, index, _)| (mode, index));
-        if before != Some(button) {
+        let wanted = self.wanted.filter(|(index, _)| *index == button.1);
+        if let Some((_, trigger)) = wanted {
+            self.trigger_tab = trigger;
+            self.wanted = None;
+        } else if before != Some(button) {
             self.trigger_tab = Trigger::Single;
         }
         let target = (button.0, button.1, self.trigger_tab);
@@ -1035,8 +1069,8 @@ impl OctoPadApp {
                     .item(Self::menu_item(&entity, "Save", |app, _| {
                         app.send(Command::Save)
                     }))
-                    .item(Self::menu_item(&entity, "Save as Preset…", |app, _| {
-                        app.page = Page::Profiles
+                    .item(Self::menu_item(&entity, "Save as Preset…", |app, cx| {
+                        app.go(Page::Profiles, cx)
                     }))
                     .separator()
                     .label("Profiles")
@@ -1057,8 +1091,8 @@ impl OctoPadApp {
                     ));
                 }
                 menu.separator()
-                    .item(Self::menu_item(&entity, "About OctoPad", |app, _| {
-                        app.page = Page::Settings
+                    .item(Self::menu_item(&entity, "About OctoPad", |app, cx| {
+                        app.go(Page::Settings, cx)
                     }))
             });
         div().occlude().child(button)
@@ -1174,8 +1208,7 @@ impl OctoPadApp {
                 item
             };
             item.on_click(cx.listener(move |app, _, _, cx| {
-                app.page = page;
-                cx.notify();
+                app.go(page, cx);
             }))
         }));
         Sidebar::<SidebarMenu>::new("nav")

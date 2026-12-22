@@ -134,6 +134,39 @@ impl OctoPadApp {
                     cx.notify();
                 },
             ))
+            .child(div().flex_1())
+            .child(self.pick_button(cx))
+    }
+
+    /// Find a key by pressing it on the pad instead of looking for it here.
+    fn pick_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let on = self.snapshot.pick_mode;
+        let live = self.snapshot.serial.connected || self.snapshot.ble.connected;
+        let button = Button::new("pick-mode")
+            .small()
+            .icon(gpui_kit::assets::IconName::MousePointerClick)
+            .label(if on {
+                "Press a key on the pad… (done)"
+            } else {
+                "Find a key"
+            })
+            .tooltip(if on {
+                "The pad's keys only select here. Click when you are done."
+            } else if live {
+                "Press a key on the pad to edit it. Its action does not run."
+            } else {
+                "Connect the pad first"
+            })
+            .disabled(!live && !on)
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.send(Command::SetPickMode { on: !on });
+                cx.notify();
+            }));
+        if on {
+            button.primary()
+        } else {
+            button.outline()
+        }
     }
 
     /// Hardware Mirror: the keys sit in a black chassis like the real pad.
