@@ -41,6 +41,8 @@ struct PressFlash {
 pub(crate) enum Pending {
     Quit,
     Reset,
+    /// Opens the file dialog once the question is answered.
+    Import,
     ApplyBuiltIn(String),
     ApplyUser(String),
     /// Always asks: deleting a preset cannot be undone.
@@ -52,6 +54,7 @@ impl Pending {
         match self {
             Self::Quit => "quitting",
             Self::Reset => "resetting",
+            Self::Import => "importing a profile",
             Self::ApplyBuiltIn(_) | Self::ApplyUser(_) => "applying a preset",
             Self::DeleteUser(_) => "deleting",
         }
@@ -425,7 +428,7 @@ impl OctoPadApp {
 
     /// Native open dialog (GPUI's own, see ADR 0006). The core reads and
     /// validates the file; cancelling does nothing, a dialog failure is shown.
-    pub(crate) fn pick_profile_to_import(&mut self, cx: &mut Context<Self>) {
+    fn pick_profile_to_import(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -476,6 +479,7 @@ impl OctoPadApp {
                 cx.quit();
             }
             Pending::Reset => self.send(Command::ResetToDefault),
+            Pending::Import => self.pick_profile_to_import(cx),
             Pending::ApplyBuiltIn(id) => self.send(Command::ApplyBuiltInPreset { id }),
             Pending::ApplyUser(name) => self.send(Command::ApplyUserPreset { name }),
             Pending::DeleteUser(name) => self.send(Command::DeleteUserPreset { name }),
@@ -960,7 +964,7 @@ impl OctoPadApp {
                     .separator()
                     .label("Profiles")
                     .item(Self::menu_item(&entity, "Import Profile…", |app, cx| {
-                        app.pick_profile_to_import(cx)
+                        app.request(Pending::Import, cx)
                     }))
                     .item(Self::menu_item(&entity, "Export Profile…", |app, cx| {
                         app.pick_profile_to_export(cx)

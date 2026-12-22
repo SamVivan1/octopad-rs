@@ -141,6 +141,23 @@ fn changing_the_input_link_policy_tells_the_pad() {
 }
 
 #[test]
+fn changing_the_input_link_does_not_save_other_edits() {
+    let (mut state, _wire) = connected_state();
+    state.apply(Command::SelectButton { index: 3 });
+    state.apply(Command::SetLabel {
+        text: "Not saved yet".into(),
+    });
+    state.apply(Command::SetInputLink {
+        policy: InputLinkPolicy::Bluetooth,
+    });
+
+    let stored = crate::storage::load_config(&state.paths).config;
+    assert_eq!(stored.input_link, InputLinkPolicy::Bluetooth);
+    assert_ne!(stored.modes[0].buttons[3].label, "Not saved yet");
+    assert!(state.snapshot().dirty, "the label edit is still unsaved");
+}
+
+#[test]
 fn the_theme_choice_is_remembered() {
     use crate::snapshot::ThemePref;
     let (mut state, _wire) = connected_state();

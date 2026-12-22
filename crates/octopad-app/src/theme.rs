@@ -191,6 +191,11 @@ fn paint(theme: &mut Theme, dark: bool) {
     theme.primary_hover = shade(accent, 0.06);
     theme.primary_active = shade(accent, -0.06);
     theme.primary_foreground = accent_fg;
+    // Buttons have their own colours in the kit; they do not follow `primary`.
+    theme.button_primary = theme.primary;
+    theme.button_primary_hover = theme.primary_hover;
+    theme.button_primary_active = theme.primary_active;
+    theme.button_primary_foreground = accent_fg;
 
     theme.accent = shade(surface, lift);
     theme.accent_foreground = text;
@@ -246,5 +251,20 @@ pub fn palette(theme: &Theme) -> Palette {
         trigger_single: pack(theme.primary),
         trigger_double: pack(theme.success),
         trigger_hold: pack(theme.warning),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn primary_buttons_use_the_accent_colour() {
+        for (dark, scheme) in [(true, &DARK), (false, &LIGHT)] {
+            let mut theme = Theme::default();
+            paint(&mut theme, dark);
+            assert_eq!(theme.button_primary, hex(scheme.accent));
+            assert_eq!(theme.button_primary_foreground, hex(scheme.accent_fg));
+        }
     }
 }

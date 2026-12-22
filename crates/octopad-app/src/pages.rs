@@ -135,18 +135,6 @@ impl OctoPadApp {
                     cx.notify();
                 },
             ))
-            .child(div().flex_1())
-            .child(muted_text(
-                &p,
-                format!(
-                    "{} buttons × Single / Double / Hold",
-                    self.snapshot
-                        .config
-                        .mode(active as usize)
-                        .map(|mode| mode.buttons.len())
-                        .unwrap_or(0)
-                ),
-            ))
     }
 
     /// Hardware Mirror: the keys sit in a black chassis like the real pad.
@@ -191,8 +179,17 @@ impl OctoPadApp {
             .unwrap_or_default();
         let triggers = [Trigger::Single, Trigger::Double, Trigger::Hold];
 
-        let summary = action_summary(&button.first_action().unwrap_or_else(Action::none));
-        let tip = format!("{}\n{}", button.label, summary);
+        // B1 is the pad's own key: its stored label and action are not what it
+        // does, so name it as the inspector does.
+        let (label, summary) = if index == octopad_core::config::RESERVED_BUTTON {
+            ("Pad control".to_string(), "Layer and host".to_string())
+        } else {
+            (
+                button.label.clone(),
+                action_summary(&button.first_action().unwrap_or_else(Action::none)),
+            )
+        };
+        let tip = format!("{label}\n{summary}");
         let edge = |lift: f32| BoxShadow {
             color: rgb(0x8c8c99).into(),
             offset: point(px(0.), px(lift)),
@@ -306,7 +303,7 @@ impl OctoPadApp {
                     .text_sm()
                     .text_color(rgb(0x1f2027))
                     .line_clamp(2)
-                    .child(button.label.clone()),
+                    .child(label),
             )
             .child(
                 div()
@@ -890,60 +887,15 @@ impl OctoPadApp {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(
-                                div()
-                                    .id("reset")
-                                    .h(px(28.))
-                                    .px_3()
-                                    .flex()
-                                    .items_center()
-                                    .rounded_md()
-                                    .bg(p.card())
-                                    .text_color(p.text())
-                                    .border_1()
-                                    .border_color(p.border())
-                                    .text_sm()
-                                    .child("Reset to default")
-                                    .on_click(cx.listener(|app, _, _, cx| {
-                                        app.request(crate::app::Pending::Reset, cx);
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("import")
-                                    .h(px(28.))
-                                    .px_3()
-                                    .flex()
-                                    .items_center()
-                                    .rounded_md()
-                                    .bg(p.card())
-                                    .text_color(p.text())
-                                    .border_1()
-                                    .border_color(p.border())
-                                    .text_sm()
-                                    .child("Import…")
-                                    .on_click(cx.listener(|app, _, _, cx| {
-                                        app.pick_profile_to_import(cx);
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("export")
-                                    .h(px(28.))
-                                    .px_3()
-                                    .flex()
-                                    .items_center()
-                                    .rounded_md()
-                                    .bg(p.card())
-                                    .text_color(p.text())
-                                    .border_1()
-                                    .border_color(p.border())
-                                    .text_sm()
-                                    .child("Export…")
-                                    .on_click(cx.listener(|app, _, _, cx| {
-                                        app.pick_profile_to_export(cx);
-                                    })),
-                            )
+                            .child(self.small_button("reset", "Reset to default", cx, |app, cx| {
+                                app.request(crate::app::Pending::Reset, cx);
+                            }))
+                            .child(self.small_button("import", "Import…", cx, |app, cx| {
+                                app.request(crate::app::Pending::Import, cx);
+                            }))
+                            .child(self.small_button("export", "Export…", cx, |app, cx| {
+                                app.pick_profile_to_export(cx);
+                            }))
                             .child(self.action_button(
                                 "save-profile",
                                 "Save",

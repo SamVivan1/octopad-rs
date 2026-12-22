@@ -192,7 +192,10 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
             state.links.set_policy(policy);
             state.config.input_link = policy;
             state.saved_config.input_link = policy;
-            if let Err(error) = storage::save_config(&state.paths, &state.config) {
+            // Only the policy is saved: other edits wait for Save.
+            let mut stored = storage::load_config(&state.paths).config;
+            stored.input_link = policy;
+            if let Err(error) = storage::save_config(&state.paths, &stored) {
                 events.push(Event::failed(error.to_string()));
             }
             state.refresh_dirty();
