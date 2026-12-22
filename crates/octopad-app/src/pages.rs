@@ -483,6 +483,18 @@ impl OctoPadApp {
                             })),
                     ),
             )
+            .children(octopad_core::firmware::needs_app(&actions).map(|why| {
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .child(pill(&p, p.warn, "Needs this app"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(muted_text(&p, format!("{why}: keep OctoPad running."))),
+                    )
+            }))
             .children(actions.iter().enumerate().map(|(index, action)| {
                 self.action_row(trigger, index, action, actions.len(), window, cx)
                     .into_any_element()

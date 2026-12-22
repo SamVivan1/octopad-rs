@@ -11,7 +11,7 @@
 
 use serde_json::Value;
 
-use crate::config::{Config, MODE_COUNT, PINOUT, Trigger};
+use crate::config::{Action, Config, MODE_COUNT, PINOUT, Trigger};
 
 pub const FIRMWARE_TEXT_MAX: usize = 64;
 pub const HOST_SLOT_COUNT: u8 = 2;
@@ -192,6 +192,23 @@ pub fn encode_action(action: &Value) -> (u8, u8, u8, String) {
     }
 }
 
+/// Why the pad cannot run this trigger by itself, or `None` when it can (or
+/// when there is nothing to run). Follows what [`action_line`] stores.
+pub fn needs_app(actions: &[Action]) -> Option<&'static str> {
+    if !actions.iter().any(|a| !a.is_none() && a.is_ready()) {
+        return None;
+    }
+    if actions.len() > 1 {
+        return Some("The pad alone can run one action, not a list");
+    }
+    let raw = serde_json::to_value(&actions[0]).unwrap_or_default();
+    matches!(
+        encode_action(&raw).0,
+        ACTION_APP_ONLY | ACTION_HOME_ASSISTANT
+    )
+    .then_some("The pad alone cannot do this")
+}
+
 fn hex_encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len() * 2);
     for byte in text.as_bytes() {
@@ -323,6 +340,23 @@ mod tests {
             encode_action(&json!({"type": "host_switch", "host": 9})).2,
             HOST_SWITCH_NEXT
         );
+    }
+
+    #[test]
+    fn the_editor_can_tell_what_works_without_the_app() {
+        let shortcut = Action::new("shortcut").with("key", "A");
+        let script = Action::new("bash_script").with("script", "calc");
+        let light = Action::new("home_assistant").with("entityId", "light.a");
+        assert_eq!(needs_app(std::slice::from_ref(&shortcut)), None);
+        assert!(needs_app(std::slice::from_ref(&script)).is_some());
+        assert!(needs_app(&[light]).is_some());
+        assert!(needs_app(&[shortcut.clone(), shortcut]).is_some());
+        // Nothing to run yet, nothing to warn about.
+        assert_eq!(needs_app(&[Action::none()]), None);
+        assert_eq!(needs_app(&[Action::new("bash_script")]), None);
+        // Typed by the pad only when it is plain and short enough.
+        let accent = Action::new("text").with("text", "café");
+        assert!(needs_app(&[accent]).is_some());
     }
 
     #[test]

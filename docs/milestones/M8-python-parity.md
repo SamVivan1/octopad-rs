@@ -28,6 +28,7 @@ checked: "builds and starts" is not parity.
 | M8-17 | done | claude | 2026-12-22 | New actions start empty | a chosen kind has nothing filled in and says "Not set up yet"; tests for every kind |
 | M8-18 | done | claude | 2026-12-22 | Choose and edit actions in the row | a searchable, grouped list replaces the 13-entry dropdown; a set-up action is one line until it is opened; searches reset with the key; tests for the list |
 | M8-19 | done | claude | 2026-12-22 | Try an action, undo an edit | `TestAction` runs the unsaved action; `Undo` takes back button edits; tests for both |
+| M8-20 | done | claude | 2026-12-22 | Say which actions need the app | a trigger the pad cannot run by itself is marked "Needs this app"; test |
 
 ## Not parity, on purpose
 
@@ -38,6 +39,7 @@ checked: "builds and starts" is not parity.
 - The Python editor has no shortcut recorder; "Record shortcut" is new (M8-16).
 - The Python editor fills a new action with a sample; here it starts empty (M8-17).
 - The Python editor has no undo and no way to try an action; both are new (M8-19).
+- The Python editor does not say which actions work without the app; here they are marked (M8-20).
 
 ## Log
 
@@ -80,3 +82,4 @@ checked: "builds and starts" is not parity.
 | 2026-12-22 | M8-17 | claude | `default_action` filled in samples (a `msg *` command, Ctrl+Alt+Shift+A, mute the microphone), and Save would have made them real. They are empty now; `Action::is_ready` names the field each kind cannot run without. Existing profiles are not changed. |
 | 2026-12-22 | M8-18 | claude | The list shows in the row itself and an empty trigger opens on it, so a new action takes one click less. Typed ids and paths sit behind "Advanced". Searches, open forms and field text belonged to the window, so they followed the user to the next key; `follow_target` now resets them, and the trigger tab, when the layer or key changes. "Toggle Mode" is no longer offered because the pad ignores it; profiles that have it keep it. |
 | 2026-12-22 | M8-19 | claude | Text and shortcuts go to the window in front, which is OctoPad itself while testing, so "Try it" waits 3 seconds for those two. Typing in one field is one undo step. Undo restores the buttons only: timings are already on the pad. A reset, import or preset clears the steps. There is no redo. |
+| 2026-12-22 | M8-20 | claude | `firmware::needs_app` asks the same encoder that writes the pad's table, so the mark cannot disagree with it. A list always needs the app, even one made only of shortcuts. |
