@@ -381,7 +381,23 @@ impl OctoPadApp {
                 ])
             })
             .cursor_pointer()
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            // The tooltip would cover the menu that a right click opens.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|app, _, _, cx| {
+                    app.key_menu_open = true;
+                    cx.notify();
+                }),
+            )
+            .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
+                if *hovered && app.key_menu_open {
+                    app.key_menu_open = false;
+                    cx.notify();
+                }
+            }))
+            .when(!self.key_menu_open, |this| {
+                this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
             // The cap travels down when pressed.
             .active(|style| style.top(px(4.)).shadow(vec![edge(1.)]))
             .on_click(cx.listener(move |app, _, _, cx| {

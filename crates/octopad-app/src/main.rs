@@ -10,6 +10,7 @@
 
 mod app;
 mod forms;
+mod icons;
 mod kinds;
 mod pages;
 mod shell;
@@ -50,7 +51,7 @@ fn main() {
         return;
     };
 
-    application().with_assets(assets::Assets).run(move |cx| {
+    application().with_assets(icons::AppAssets).run(move |cx| {
         // Registers the theme, the component globals and the window
         // extensions; nothing styled renders before this call.
         init(cx);

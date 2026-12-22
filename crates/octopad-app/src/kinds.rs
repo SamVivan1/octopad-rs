@@ -123,6 +123,8 @@ impl OctoPadApp {
         cx: &mut Context<Self>,
     ) {
         self.picking = Some((trigger, index));
+        // An open form above would push the picker out of view.
+        self.open_row = None;
         self.recording = None;
         self.kind_filter.update(cx, |input, cx| {
             input.set_value("", window, cx);

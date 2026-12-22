@@ -215,6 +215,8 @@ pub struct OctoPadApp {
     pub(crate) advanced: bool,
     /// The layer, button and trigger the inspector was last set up for.
     shown: Option<(u8, u8, Trigger)>,
+    /// A key's menu was opened and the mouse has not come back to a key since.
+    pub(crate) key_menu_open: bool,
     /// The key copied with "Copy key", as it was then.
     pub(crate) copied: Option<octopad_core::config::Button>,
     /// The trigger to show once this button is the selected one.
@@ -336,6 +338,7 @@ impl OctoPadApp {
             open_row: None,
             advanced: false,
             shown: None,
+            key_menu_open: false,
             copied: None,
             wanted: None,
             focus: cx.focus_handle(),

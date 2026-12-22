@@ -34,6 +34,7 @@ checked: "builds and starts" is not parity.
 | M8-23 | done | claude | 2026-12-22 | Walk the window with the keyboard | arrows select keys, Ctrl+1, Ctrl+2, … open the pages; tests for both maps |
 | M8-24 | done | claude | 2026-12-22 | Say when the window and the pad show different layers | "The pad is on Desktop" with "Back to the pad" replaces a toggle that switched itself off; the rule itself is tested since M8-14 |
 | M8-25 | done | claude | 2026-12-22 | Three pages instead of five | Console and Updates are tabs of Settings, next to General, Pad and Home Assistant; About opens what it names |
+| M8-26 | done | claude | 2026-12-22 | What looking at the running window turned up | every icon the window names is built in (test); a key's tooltip no longer covers its menu; adding an action closes the open form above the picker |
 
 ## Not parity, on purpose
 
@@ -96,3 +97,4 @@ checked: "builds and starts" is not parity.
 | 2026-12-22 | M8-23 | claude | The window root now holds the keyboard while no field does. Arrows act only then, so they still move the cursor in a field. |
 | 2026-12-22 | M8-24 | claude | Choosing the other layer stops following, as before; only now the window says so. When both agree the control is a quiet toggle. |
 | 2026-12-22 | M8-25 | claude | Settings was one long scroll and "About" opened its top while About was at the bottom. The update badge moved to Settings and its Updates tab. |
+| 2026-12-22 | M8-26 | claude | The kit embeds only the icons of its own widgets and draws a missing one as nothing, so `icons.rs` embeds ours. Checked in a dev build with its own config: dots, arrows, Ctrl+1 and Ctrl+3, drag to swap, Ctrl+Z, copy and paste across layers, picker search, all Settings tabs, both themes. Not checked: "Find a key" and "Back to the pad" with a real pad, and Linux. |
