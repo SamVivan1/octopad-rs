@@ -61,6 +61,27 @@ pub fn vk_for(key: &str) -> Option<u16> {
     })
 }
 
+/// The config key name for a key pressed in the window, and whether the name
+/// itself says Shift was held. `None` for a key no shortcut can hold.
+///
+/// The window reports Shift+1 as `!` without Shift. Only the US digit row is
+/// undone here: on another layout the symbol can belong to a different digit.
+pub fn key_from_press(pressed: &str) -> Option<(String, bool)> {
+    const SHIFTED_DIGITS: &str = ")!@#$%^&*(";
+    if let Some(digit) = SHIFTED_DIGITS.find(pressed)
+        && pressed.len() == 1
+    {
+        return Some((digit.to_string(), true));
+    }
+    let name = match pressed {
+        "escape" => "ESC".to_string(),
+        "pageup" => "PAGE_UP".to_string(),
+        "pagedown" => "PAGE_DOWN".to_string(),
+        other => other.to_ascii_uppercase(),
+    };
+    vk_for(&name).is_some().then_some((name, false))
+}
+
 pub fn media_vk(key: &str) -> Option<u16> {
     Some(match key {
         "MUTE" => 0xAD,
@@ -159,6 +180,21 @@ mod tests {
         assert_eq!(vk_for("enter"), Some(0x0D));
         assert_eq!(vk_for("nonsense"), None);
         assert_eq!(vk_for(""), None);
+    }
+
+    #[test]
+    fn a_pressed_key_gets_its_config_name() {
+        let named = |key: &str| Some((key.to_string(), false));
+        assert_eq!(key_from_press("a"), named("A"));
+        assert_eq!(key_from_press("7"), named("7"));
+        assert_eq!(key_from_press("f24"), named("F24"));
+        assert_eq!(key_from_press("escape"), named("ESC"));
+        assert_eq!(key_from_press("pagedown"), named("PAGE_DOWN"));
+        assert_eq!(key_from_press("!"), Some(("1".to_string(), true)));
+        assert_eq!(key_from_press(")"), Some(("0".to_string(), true)));
+        for key in ["", "-", "é", "insert", "menu", "shift"] {
+            assert_eq!(key_from_press(key), None, "{key}");
+        }
     }
 
     #[test]

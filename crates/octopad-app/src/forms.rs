@@ -10,11 +10,13 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::config::{MEDIA_KEYS, SYSTEM_ACTION_PRESETS};
+use octopad_core::platform::keys::key_from_press;
 use octopad_core::snapshot::{AppEntry, HaEntity};
-use octopad_core::{Action, Command, Trigger};
+use octopad_core::{Action, Command, Level, Trigger};
 use serde_json::{Value, json};
 
 use crate::app::{OctoPadApp, WhenExt};
+use crate::pages::Page;
 use crate::theme::Palette;
 
 const MODIFIERS: [(&str, &str); 4] = [
@@ -23,6 +25,47 @@ const MODIFIERS: [(&str, &str); 4] = [
     ("shift", "Shift"),
     ("super", "Win"),
 ];
+
+/// Which action a recording fills: layer, button, trigger and row.
+type RecordTarget = (u8, u8, Trigger, usize);
+
+/// A shortcut being recorded. Dropping it gives the keyboard back.
+pub(crate) struct Recording {
+    target: RecordTarget,
+    _keys: Subscription,
+}
+
+/// What a key press means while a shortcut is recorded.
+#[derive(Debug, PartialEq)]
+enum Recorded {
+    Cancel,
+    Unsupported,
+    Shortcut {
+        modifiers: Vec<&'static str>,
+        key: String,
+    },
+}
+
+fn record(stroke: &Keystroke) -> Recorded {
+    let held = &stroke.modifiers;
+    if stroke.key == "escape" && !held.modified() {
+        return Recorded::Cancel;
+    }
+    let Some((key, shifted)) = key_from_press(&stroke.key) else {
+        return Recorded::Unsupported;
+    };
+    let modifiers = MODIFIERS
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| match *name {
+            "ctrl" => held.control,
+            "alt" => held.alt,
+            "shift" => held.shift || shifted,
+            _ => held.platform,
+        })
+        .collect();
+    Recorded::Shortcut { modifiers, key }
+}
 
 /// How a text field's value is written into the action.
 #[derive(Clone, Copy)]
@@ -158,6 +201,115 @@ impl OctoPadApp {
                 index,
                 action: action.clone(),
             });
+        }
+    }
+
+    fn record_target(&self, trigger: Trigger, index: usize) -> RecordTarget {
+        (
+            self.snapshot.mode_index,
+            self.snapshot.selected_button,
+            trigger,
+            index,
+        )
+    }
+
+    /// Take the next key combination for the shortcut at `(trigger, index)`.
+    /// The keys are caught before the window's own shortcuts see them.
+    fn start_recording(
+        &mut self,
+        trigger: Trigger,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A focused field would not show the recorded key.
+        window.blur(cx);
+        let app = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event, _, cx| {
+            let taken = app
+                .update(cx, |app, cx| app.record_press(&event.keystroke, cx))
+                .unwrap_or(false);
+            if taken {
+                cx.stop_propagation();
+            }
+        });
+        self.recording = Some(Recording {
+            target: self.record_target(trigger, index),
+            _keys: keys,
+        });
+    }
+
+    /// Use a key press for the recording; false when it is not for it.
+    fn record_press(&mut self, stroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(target) = self.recording.as_ref().map(|recording| recording.target) else {
+            return false;
+        };
+        let (_, _, trigger, index) = target;
+        // The user, or the pad's layer, moved on to something else.
+        let still_there = self.page == Page::Buttons
+            && self.asking.is_none()
+            && self.trigger_tab == trigger
+            && self.record_target(trigger, index) == target
+            && self
+                .snapshot
+                .active_button
+                .actions(trigger)
+                .get(index)
+                .is_some_and(|action| action.kind == "shortcut");
+        cx.notify();
+        if !still_there {
+            self.recording = None;
+            return false;
+        }
+        match record(stroke) {
+            Recorded::Cancel => self.recording = None,
+            Recorded::Unsupported => {
+                self.message = Some((
+                    Level::Warning,
+                    format!("A shortcut cannot use the key \"{}\".", stroke.key),
+                ));
+            }
+            Recorded::Shortcut { modifiers, key } => {
+                self.recording = None;
+                self.edit_action(trigger, index, |action| {
+                    action.fields.insert("modifiers".into(), json!(modifiers));
+                    action.fields.insert("key".into(), json!(key));
+                    true
+                });
+            }
+        }
+        true
+    }
+
+    fn record_button(
+        &self,
+        trigger: Trigger,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active = self
+            .recording
+            .as_ref()
+            .is_some_and(|recording| recording.target == self.record_target(trigger, index));
+        let button = Button::new(format!("f-{}-{index}-record", trigger.as_str()))
+            .small()
+            .label(if active {
+                "Press the keys… (Esc cancels)"
+            } else {
+                "Record shortcut"
+            })
+            .on_click(cx.listener(move |app, _, window, cx| {
+                if active {
+                    app.recording = None;
+                } else {
+                    app.start_recording(trigger, index, window, cx);
+                }
+                cx.notify();
+            }));
+        if active {
+            button.primary()
+        } else {
+            button.outline()
         }
     }
 
@@ -451,6 +603,13 @@ impl OctoPadApp {
                 );
                 v_flex()
                     .gap_2()
+                    .child(self.record_button(trigger, index, cx))
+                    .when(cfg!(windows), |form| {
+                        form.child(note(
+                            &p,
+                            "Windows keeps most Win combinations for itself: record the rest, then click Win.",
+                        ))
+                    })
                     .child(self.field_row("Modifiers", chips, cx))
                     .child(self.field_row("Key", key, cx))
                     .child(note(&p, "A-Z, 0-9, F1-F24, ENTER, ESC, TAB, SPACE, BACKSPACE, DELETE, arrows, HOME, END, PAGE_UP, PAGE_DOWN"))
@@ -765,6 +924,42 @@ mod tests {
             services: vec!["toggle".into(), "turn_on".into()],
             default_service: "toggle".into(),
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_recorded_press_becomes_modifiers_and_a_key() {
+        let press = |key: &str, modifiers: Modifiers| {
+            record(&Keystroke {
+                modifiers,
+                key: key.into(),
+                key_char: None,
+            })
+        };
+        let shortcut = |modifiers: &[&'static str], key: &str| Recorded::Shortcut {
+            modifiers: modifiers.to_vec(),
+            key: key.into(),
+        };
+        let none = Modifiers::default();
+        let ctrl = Modifiers {
+            control: true,
+            ..none
+        };
+        let all = Modifiers {
+            control: true,
+            alt: true,
+            shift: true,
+            platform: true,
+            ..none
+        };
+        assert_eq!(press("s", ctrl), shortcut(&["ctrl"], "S"));
+        assert_eq!(
+            press("pageup", all),
+            shortcut(&["ctrl", "alt", "shift", "super"], "PAGE_UP")
+        );
+        assert_eq!(press("!", ctrl), shortcut(&["ctrl", "shift"], "1"));
+        assert_eq!(press("escape", none), Recorded::Cancel);
+        assert_eq!(press("escape", ctrl), shortcut(&["ctrl"], "ESC"));
+        assert_eq!(press("insert", none), Recorded::Unsupported);
     }
 
     #[::core::prelude::v1::test]

@@ -204,6 +204,8 @@ pub struct OctoPadApp {
     tray: Option<Tray>,
     /// The brand mark shown in the title bar.
     logo: Arc<Image>,
+    /// The shortcut action waiting for a key combination.
+    pub(crate) recording: Option<crate::forms::Recording>,
     /// Set while the unsaved-changes prompt is open.
     pub(crate) asking: Option<Pending>,
     /// The prompt's dialog has been put on screen for `asking`.
@@ -306,6 +308,7 @@ impl OctoPadApp {
                 ImageFormat::Png,
                 include_bytes!("../assets/octopad-128.png").to_vec(),
             )),
+            recording: None,
             asking: None,
             prompt_shown: false,
             saving_for: None,
@@ -1158,7 +1161,9 @@ impl Render for OctoPadApp {
             .text_color(p.text())
             .on_key_down(cx.listener(|app, event: &KeyDownEvent, _, _| {
                 let keys = &event.keystroke;
-                if keys.key == "s" && keys.modifiers.control && app.snapshot.dirty {
+                // A held key repeats after a recording took its first press.
+                if keys.key == "s" && keys.modifiers.control && !event.is_held && app.snapshot.dirty
+                {
                     app.send(Command::Save);
                 }
             }))

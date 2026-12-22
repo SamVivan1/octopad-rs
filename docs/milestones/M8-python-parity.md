@@ -24,6 +24,7 @@ checked: "builds and starts" is not parity.
 | M8-12 | done | claude | 2026-12-14 | Linux autostart | `--hidden` plus an autostart entry written by the installer, as the Python `install.sh` does |
 | M8-14 | done | claude | 2026-12-15 | The window mirrors the pad | a press lights its key for 180 ms; the layer the pad is on shows as a chip, and the layer tab follows it ("Follow pad", on by default) |
 | M8-15 | done | claude | 2026-12-22 | UI review: quick fixes | primary buttons use the accent colour (test); changing the input link saves only that choice (test); Import asks about unsaved changes first; no clipped text on the Buttons page |
+| M8-16 | done | claude | 2026-12-22 | Record a shortcut by pressing it | "Record shortcut" in the Keyboard Shortcut form fills modifiers and key from the next press; Esc cancels; a key no shortcut can hold is refused with a message; tests for the key names and the press |
 
 ## Not parity, on purpose
 
@@ -31,6 +32,7 @@ checked: "builds and starts" is not parity.
   pixel-identical. Behaviour and wording are.
 - The Python app has no BLE OTA entry from a feed key named `rust-*`; this is
   new and listed in M8-11.
+- The Python editor has no shortcut recorder; "Record shortcut" is new (M8-16).
 
 ## Log
 
@@ -69,3 +71,4 @@ checked: "builds and starts" is not parity.
 
 | 2026-12-15 | M8-14 | claude | Presses and layer switches on the pad did not show in the window: `Event::ButtonPressed` was dropped by the UI and `INFO mode=` / `MODE:` lines were never read. Core now keeps `device.pad_mode` (from `INFO mode=`, `MODE: …` and the `[DESKTOP]`/`[HA]` prefix of every press, which firmware 2.10 sets after B1 toggles the layer) and `last_press {seq, mode, index, trigger}` (only presses that passed link arbitration, so a press heard on both links lights once). `follow_pad` (kept in `ui.json` beside the theme, default on) moves the layer tab to the pad's layer; picking a different tab by hand turns it off so an edit is not undone by the next press; with no pad known a tab click leaves it on. A silent `INFO` poll every 3 s (first one 3 s after connecting; skipped during an action upload or an update) catches what the pad did not forward: with no app heard the pad forwards no presses at all. Its answer stays out of the console unless it changed something. B1 double and hold send no line to the app (firmware `octopad.ino:738-745`), so they light nothing. Tests: `core/tests/pad_state.rs`. NOT seen on the real pad or on screen: the key glow, the `Pad:` chip and the Follow pad button. |
 | 2026-12-22 | M8-15 | claude | The kit draws primary buttons from `button_primary`, which the palette never set, so they were white in the dark theme. `SetInputLink` wrote the whole working config, so "Don't save" could no longer drop earlier edits; it now loads the stored file and changes only the policy, like `SetHostSlot`. Import goes through `Pending::Import` (page and Menu). Reset, Import and Export on the Profiles page are kit buttons now: as plain `div`s they were missing from the accessibility tree. The B1 card reads "Pad control" (display only, the stored label is unchanged) and the button count beside the layer tabs is gone. Checked in a dev build on Windows with a copied config: colours, B1, prompt, Save, file dialog. Not checked: light theme, Linux, "Don't save" before an import, Import from the Menu, the input link change on a pad. |
+| 2026-12-22 | M8-16 | claude | `intercept_keystrokes` takes the press before the window's own bindings, so Ctrl+S is recorded and does not save. GPUI on Windows reports Shift+1 as `!` without Shift; `keys::key_from_press` undoes that for the US digit row only, so Shift+digit can record the wrong digit on another layout. Windows handles most Win combinations before the window sees them, so the form says to click Win afterwards. Checked in a dev build on Windows with real key presses: Ctrl+S, Ctrl+Shift+1, Tab, `-` (refused), Esc, and starting with the Key field focused. Not checked: Linux, a key held down until it repeats. |
