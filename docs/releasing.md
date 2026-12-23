@@ -21,18 +21,23 @@ The version is stamped in CI and not committed back.
 
 ## How users get it
 
-Download from the Releases page and install. A Windows copy that is already
+Download from the Releases page and install. A copy that is already
 installed checks `…/octopad-rs/releases/latest/download/latest.json` once a day
-(and from Updates → Check), shows the update toast and installs it. The `.deb`
-and the archive are manual downloads: the app cannot install them yet, so they
-are not in the feed.
+(and from Updates → Check), shows the update toast and installs it. On
+Debian and Ubuntu that is `pkexec apt-get install` on the verified `.deb`, so the
+system asks for the password, and the app starts again after it quits. The Linux
+archive stays a manual download: a copy installed from it shows the new version
+but says to get it from the release page.
+
+`.deb` copies older than this feature show the update but cannot install it;
+they need one manual `sudo apt install ./octopad_…deb`.
 
 ## Two feeds
 
 | Feed | Repository | Carries | Signed with |
 |------|------------|---------|-------------|
 | `…/octopad/releases/latest/download/latest.json` | Python app | pad firmware (and the Python installers) | `app-2026` |
-| `…/octopad-rs/releases/latest/download/latest.json` | this one | the Rust app (`rust-windows`) | `rust-app-2026` |
+| `…/octopad-rs/releases/latest/download/latest.json` | this one | the Rust app (`rust-windows`, `rust-linux`) | `rust-app-2026` |
 
 The app takes firmware from the first and app updates only from the second. An
 empty or unreachable Rust feed means "no app update", never an error.

@@ -2,6 +2,8 @@
 //! and check assets. Everything here is ported from `octopad_update/` in the
 //! Python app and must accept the files that app accepts.
 
+#[cfg(target_os = "linux")]
+mod deb;
 pub mod download;
 pub mod feed;
 pub mod keys;

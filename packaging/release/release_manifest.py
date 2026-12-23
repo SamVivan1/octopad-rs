@@ -41,12 +41,20 @@ def committed_keys():
     return {name: serialization.load_der_public_key(base64.b64decode(b64)) for name, b64 in found}
 
 
+def asset(base_url, path):
+    data = read(path)
+    return {
+        "url": f"{base_url}/{os.path.basename(path)}",
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "size": len(data),
+    }
+
+
 def build(args):
     if args.tag != "v" + args.version:
         raise SystemExit("the tag does not match the version")
     if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
         raise SystemExit("the version must be X.Y.Z")
-    data = read(args.windows)
     repository = args.base_url.split("/releases/")[0]
     document = {
         "schema": 1,
@@ -55,14 +63,11 @@ def build(args):
         "version": args.version,
         "released": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "notes_url": f"{repository}/releases/tag/{args.tag}",
-        # Only the Windows installer can be run by the app; the Linux archive is
-        # a manual download and stays out of the feed on purpose.
+        # The app can install these two; the Linux archive is a manual download
+        # and stays out of the feed on purpose.
         "app": {
-            "rust-windows": {
-                "url": f"{args.base_url}/{os.path.basename(args.windows)}",
-                "sha256": hashlib.sha256(data).hexdigest(),
-                "size": len(data),
-            }
+            "rust-windows": asset(args.base_url, args.windows),
+            "rust-linux": asset(args.base_url, args.linux),
         },
         "firmware": None,
     }
@@ -90,7 +95,7 @@ def verify(folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify", metavar="DIR")
-    for name in ("version", "tag", "base-url", "windows", "key", "out"):
+    for name in ("version", "tag", "base-url", "windows", "linux", "key", "out"):
         parser.add_argument("--" + name)
     parser.add_argument("--key-id", default="rust-app-2026")
     args = parser.parse_args()

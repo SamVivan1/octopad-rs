@@ -292,7 +292,7 @@ Download the latest release from the
 | Platform | File | How |
 | --- | --- | --- |
 | Windows | `OctoPad-Setup-<version>.exe` | Run the installer. Installed copies update themselves. |
-| Debian / Ubuntu | `octopad_<version>_amd64.deb` | `sudo apt install ./octopad_<version>_amd64.deb` |
+| Debian / Ubuntu | `octopad_<version>_amd64.deb` | `sudo apt install ./octopad_<version>_amd64.deb`. Installed copies update themselves and ask for your password. |
 | Other Linux | `octopad-<version>-linux-x86_64.tar.gz` | Unpack it and run `install.sh`. |
 
 Verify your download with the `SHA256SUMS.txt` file in the same release:
@@ -316,7 +316,7 @@ entry that does this.
 ## Updating
 
 - **The app** checks a signed feed and offers new versions in its **Updates** page. Installs from the
-  Windows installer update themselves. Downloads are checksummed before they are installed.
+  Windows installer and the `.deb` update themselves; the Linux archive is updated by hand. Downloads are checksummed before they are installed.
 - **The pad's firmware** updates from the same page, over USB (esptool) or over Bluetooth. An
   over-the-air update over Bluetooth has been tested on hardware from firmware 2.9.0 to 2.9.2.
 - Pads on firmware **2.8.0 or older** update over USB first, then over Bluetooth afterwards.

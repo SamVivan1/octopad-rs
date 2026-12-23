@@ -2,8 +2,8 @@
 #   - a pull request or a docs-only push only runs the checks;
 #   - any other push to main gets version <major>.<minor>.<commit count>, builds
 #     the Windows installer, the .deb and the Linux archive, signs latest.json
-#     and publishes a GitHub release. Installed Windows apps then offer the
-#     update by themselves.
+#     and publishes a GitHub release. Installed Windows and .deb copies then
+#     offer the update by themselves.
 # <major>.<minor> comes from `version` in the workspace Cargo.toml; the patch
 # number is the commit count, so it only ever grows. Nothing is committed back.
 name: ci
@@ -122,6 +122,7 @@ jobs:
             --version "$VERSION" --tag "v$VERSION" \
             --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION" \
             --windows "dist/OctoPad-Setup-$VERSION.exe" \
+            --linux "dist/octopad_${VERSION}_amd64.deb" \
             --key "$key" --out dist
           rm -f "$key"
           python3 packaging/release/release_manifest.py --verify dist

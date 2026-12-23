@@ -47,7 +47,7 @@ pub trait AppInstaller: Send + Sync {
     fn install(&self, installer: &Path) -> Result<(), String>;
 }
 
-/// The Inno Setup installer the Python app ships, started silently.
+/// Windows: the Inno Setup installer, started silently. Linux: the `.deb`.
 pub struct SilentInstaller;
 
 impl AppInstaller for SilentInstaller {
@@ -65,7 +65,11 @@ impl AppInstaller for SilentInstaller {
                 .map(|_| ())
                 .map_err(|error| format!("could not start the installer: {error}"))
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            super::deb::install(installer)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = installer;
             Err("this system cannot install updates automatically yet".into())

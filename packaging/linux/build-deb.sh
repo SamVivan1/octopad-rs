@@ -30,7 +30,7 @@ Section: utils
 Priority: optional
 Architecture: ${arch}
 Depends: libc6, libxkbcommon-x11-0, libwayland-client0, libfontconfig1, libgtk-3-0, libayatana-appindicator3-1, libvulkan1 | libgl1
-Recommends: bluez
+Recommends: bluez, pkexec
 Maintainer: SamVivan and the OctoPad contributors <https://github.com/SamVivan1/octopad-rs>
 Homepage: https://github.com/SamVivan1/octopad-rs
 Description: Configure and run the OctoPad macropad

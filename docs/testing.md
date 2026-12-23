@@ -117,6 +117,8 @@ they will fight over `COMx`.
 
 - [ ] Feed signature verified; a tampered manifest is refused.
 - [ ] App update installs and the new version reports itself.
+- [ ] Linux `.deb` copy: the password dialog appears, the new version starts by
+      itself; dismissing the dialog says so and the app keeps running.
 - [ ] OTA over USB flashes the pad; pad re-identifies afterwards.
 - [ ] OTA over BLE flashes the pad; a dropped link is reported clearly.
 - [ ] Pad already on the newest firmware, cable out → Settings, Updates says
