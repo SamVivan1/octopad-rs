@@ -55,6 +55,7 @@ say why in the log. A plan that lies is worse than no plan.
 - `cargo fmt`, `cargo clippy -D warnings` and `cargo test` are clean.
 - The parity checklist and the milestone log reflect reality.
 - No new dependency without a note in `docs/decisions/`.
+- Whenever a user-facing feature, action kind, setting, CLI flag, config file, or release flow changes, update the matching page in `../octopad-web/src/docs/content/` and `changelog.md`, then run `npm run docs:sync && npm run docs:check && npm test && npm run build` in `../octopad-web`.
 
 ## Invariants (breaking these breaks the rewrite)
 
