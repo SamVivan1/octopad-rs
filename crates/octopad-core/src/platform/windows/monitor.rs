@@ -103,7 +103,9 @@ fn with_physical_monitors(mut visit: impl FnMut(&str, HANDLE) -> bool) {
             continue;
         }
         for physical in &list.0 {
-            let desc = decode_description(&physical.szPhysicalMonitorDescription);
+            // `PHYSICAL_MONITOR` is packed(1), so copy before borrowing.
+            let raw_desc = physical.szPhysicalMonitorDescription;
+            let desc = decode_description(&raw_desc);
             let base_id = if desc.is_empty() {
                 "monitor".to_string()
             } else {
