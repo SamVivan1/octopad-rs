@@ -262,6 +262,8 @@ pub struct OctoPadApp {
     closed: Option<Closed>,
     /// A new window was asked for and is not there yet.
     opening: bool,
+    /// Left button went down on empty title bar space; next move drags (Linux CSD).
+    titlebar_drag: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -368,6 +370,7 @@ impl OctoPadApp {
             window: Some(window.window_handle()),
             closed: None,
             opening: false,
+            titlebar_drag: false,
             _subscriptions: widgets.subscriptions,
         };
         app.close_to_tray(window, cx);
@@ -950,6 +953,56 @@ impl OctoPadApp {
             .border_b_1()
             .border_color(p.border())
             .window_control_area(WindowControlArea::Drag)
+            // On Linux, `WindowControlArea::Drag` is a no-op under CSD, so ask
+            // the Wayland/X11 compositor to move/maximize/show the window menu.
+            .when(cfg!(target_os = "linux"), |bar| {
+                bar.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|app, event: &MouseDownEvent, window, _| {
+                        if window.default_prevented() {
+                            app.titlebar_drag = false;
+                            return;
+                        }
+                        if event.click_count >= 2 {
+                            app.titlebar_drag = false;
+                            window.zoom_window();
+                            return;
+                        }
+                        app.titlebar_drag = true;
+                    }),
+                )
+                .on_mouse_down_out(cx.listener(|app, _, _, _| {
+                    app.titlebar_drag = false;
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|app, _, _, _| {
+                        app.titlebar_drag = false;
+                    }),
+                )
+                .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, window, cx| {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        app.titlebar_drag = false;
+                        return;
+                    }
+                    if app.titlebar_drag {
+                        app.titlebar_drag = false;
+                        gpui_kit::base::TextSelection::end(window, cx);
+                        cx.stop_active_drag(window);
+                        window.start_window_move();
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    |event: &MouseDownEvent, window, _| {
+                        if !window.default_prevented()
+                            && matches!(window.window_decorations(), Decorations::Client { .. })
+                        {
+                            window.show_window_menu(event.position);
+                        }
+                    },
+                )
+            })
             .child(self.menu_button(cx))
             .child(self.file_menu_button(cx))
             .child(
@@ -994,6 +1047,10 @@ impl OctoPadApp {
                 .border_1()
                 .border_color(hsla(0., 0., 0., 0.25))
                 .hover(|style| style.opacity(0.85))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
                 .on_click(move |_, window, cx| run(window, cx))
                 .child(
                     div()
@@ -1108,7 +1165,10 @@ impl OctoPadApp {
                         app.go(Page::Settings, cx)
                     }))
             });
-        div().occlude().child(button)
+        div()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(button)
     }
 
     fn undo_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
