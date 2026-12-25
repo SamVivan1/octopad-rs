@@ -26,6 +26,12 @@ use crate::update::runtime::{SilentInstaller, UpdateRuntime};
 pub(super) const SYNC_GAP: Duration = Duration::from_millis(8);
 /// How long `ACTSAVE` may wait for `ACTSAVED` before the sync is reported failed.
 pub(super) const SAVE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long after startup before `on_usb_connect` may auto-switch the monitor.
+pub(super) const AUTO_SWITCH_STARTUP_GRACE: Duration = Duration::from_secs(5);
+/// How long USB must have been stably connected before `on_usb_disconnect` fires.
+pub(super) const AUTO_SWITCH_MIN_CONNECTED: Duration = Duration::from_secs(3);
+/// Minimum interval between consecutive automatic monitor switches.
+pub(super) const AUTO_SWITCH_COOLDOWN: Duration = Duration::from_secs(3);
 
 /// A staged-table upload in progress (ACTCLR, ACT2 x96, ACTSAVE).
 pub(super) struct ActionSync {
@@ -79,6 +85,14 @@ pub(super) struct AppState {
     pub(super) pending_jobs: Vec<Job>,
     pub(super) audio_outputs: Vec<crate::actions::AudioOutput>,
     pub(super) apps: Vec<crate::snapshot::AppEntry>,
+    pub(super) monitors: Vec<crate::actions::MonitorInfo>,
+    pub(super) monitors_loading: bool,
+    pub(super) monitors_source: Arc<dyn Fn() -> Vec<crate::actions::MonitorInfo> + Send + Sync>,
+    pub(super) monitor_scan: Option<crossbeam_channel::Receiver<Vec<crate::actions::MonitorInfo>>>,
+    pub(super) monitor_auto_switch: crate::snapshot::MonitorAutoSwitch,
+    pub(super) started_at: Instant,
+    pub(super) usb_connected_at: Option<Instant>,
+    pub(super) last_auto_switch_at: Option<Instant>,
     /// Where the application list comes from; the Start Menu when hardware is on.
     pub(super) apps_source: Box<dyn Fn() -> Vec<crate::snapshot::AppEntry> + Send>,
     /// Where the device list comes from; the operating system when hardware is on.
@@ -171,6 +185,7 @@ impl AppState {
 
         let theme = storage::load_theme(&paths);
         let follow_pad = storage::load_follow_pad(&paths);
+        let monitor_auto_switch = storage::load_monitor_auto_switch(&paths);
         Self {
             paths,
             app_version,
@@ -205,6 +220,14 @@ impl AppState {
             pending_jobs: Vec::new(),
             audio_outputs: Vec::new(),
             apps: Vec::new(),
+            monitors: Vec::new(),
+            monitors_loading: false,
+            monitors_source: Arc::new(Vec::new),
+            monitor_scan: None,
+            monitor_auto_switch,
+            started_at: Instant::now(),
+            usb_connected_at: None,
+            last_auto_switch_at: None,
             apps_source: Box::new(Vec::new),
             outputs_source: Box::new(Vec::new),
             pad_connected: Arc::new(AtomicBool::new(false)),
@@ -302,6 +325,115 @@ impl AppState {
         }
     }
 
+    /// Scan DDC/CI-capable monitors on a helper thread so the worker never
+    /// blocks on slow I2C probes.
+    pub(super) fn start_monitor_refresh(&mut self) {
+        if self.monitor_scan.is_some() {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let source = self.monitors_source.clone();
+        self.monitors_loading = true;
+        self.monitor_scan = Some(rx);
+        if std::thread::Builder::new()
+            .name("octopad-monitors".into())
+            .spawn(move || {
+                let _ = tx.send(source());
+            })
+            .is_err()
+        {
+            self.monitors_loading = false;
+            self.monitor_scan = None;
+        }
+    }
+
+    /// Collect a finished monitor scan; returns true when the snapshot changed.
+    pub(super) fn poll_monitors(&mut self) -> bool {
+        let Some(rx) = self.monitor_scan.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(found) => {
+                self.monitors = found;
+                self.monitors_loading = false;
+                self.monitor_scan = None;
+                true
+            }
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                self.monitors_loading = false;
+                self.monitor_scan = None;
+                true
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => false,
+        }
+    }
+
+    /// Fire automatic monitor switching if enabled and all stability guards
+    /// pass (startup grace, stable USB connection, cooldown, not released).
+    pub(super) fn maybe_auto_switch_monitor(
+        &mut self,
+        trigger: crate::snapshot::MonitorAutoTrigger,
+        now: Instant,
+    ) -> Vec<Event> {
+        use crate::platform::monitor::standard_input_label;
+        use crate::snapshot::MonitorAutoTrigger;
+
+        let cfg = &self.monitor_auto_switch;
+        if !cfg.enabled || cfg.trigger != trigger {
+            return Vec::new();
+        }
+        let Some(code) = cfg.target_input else {
+            return Vec::new();
+        };
+        if self.serial_io.as_ref().is_some_and(|m| m.is_released()) {
+            return Vec::new();
+        }
+        match trigger {
+            MonitorAutoTrigger::OnUsbConnect => {
+                if now.duration_since(self.started_at) < AUTO_SWITCH_STARTUP_GRACE {
+                    return Vec::new();
+                }
+            }
+            MonitorAutoTrigger::OnUsbDisconnect => {
+                if !self
+                    .usb_connected_at
+                    .is_some_and(|at| now.duration_since(at) >= AUTO_SWITCH_MIN_CONNECTED)
+                {
+                    return Vec::new();
+                }
+            }
+        }
+        if self
+            .last_auto_switch_at
+            .is_some_and(|at| now.duration_since(at) < AUTO_SWITCH_COOLDOWN)
+        {
+            return Vec::new();
+        }
+        self.last_auto_switch_at = Some(now);
+        let label = cfg
+            .target_label
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| standard_input_label(code));
+        let action = Action::new("monitor_input")
+            .with(
+                "monitor",
+                serde_json::json!(cfg.monitor_id.clone().unwrap_or_default()),
+            )
+            .with(
+                "inputs",
+                serde_json::json!([{ "code": code, "label": label }]),
+            )
+            .with("skipIfCurrent", serde_json::json!(true));
+        self.pending_jobs.push(Job {
+            label: "Monitor auto-switch".into(),
+            actions: vec![action],
+        });
+        vec![super::info_console(format!(
+            "[MONITOR] Auto-switch triggered -> {label} (0x{code:02X})"
+        ))]
+    }
+
     pub(super) fn snapshot(&self) -> Snapshot {
         let active_button = self
             .config
@@ -340,6 +472,9 @@ impl AppState {
             pad_synced: self.pad_synced,
             apps: self.apps.clone(),
             audio_outputs: self.audio_outputs.clone(),
+            monitors: self.monitors.clone(),
+            monitors_loading: self.monitors_loading,
+            monitor_auto_switch: self.monitor_auto_switch.clone(),
             ha: self.ha_rt.state().clone(),
             updates: self.update_rt.state(),
             theme: self.theme,
@@ -473,9 +608,11 @@ impl AppState {
             | Command::SyncFirmwareActions
             | Command::Quit => handlers::device::handle(self, command),
             Command::SendCommand { .. } => handlers::console::handle(self, command),
-            Command::RefreshAudioOutputs | Command::RescanApps => {
-                handlers::system::handle(self, command)
-            }
+            Command::RefreshAudioOutputs
+            | Command::RescanApps
+            | Command::RefreshMonitors
+            | Command::TestMonitorInput { .. }
+            | Command::SetMonitorAutoSwitch { .. } => handlers::system::handle(self, command),
             Command::SetHaCredentials { .. }
             | Command::TestHaConnection
             | Command::ReloadEntities { .. }

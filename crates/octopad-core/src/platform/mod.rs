@@ -1,6 +1,7 @@
 //! Operating-system implementations of [`crate::actions::SystemActions`].
 
 pub mod keys;
+pub mod monitor;
 
 pub mod fallback;
 pub mod linux;
@@ -8,11 +9,12 @@ pub mod linux;
 #[cfg(windows)]
 pub mod windows;
 
-use crate::actions::{AudioOutput, SystemActions};
+use crate::actions::{AudioOutput, MonitorInfo, SystemActions};
 use crate::snapshot::AppEntry;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// The folder shared with the Python apps: `%APPDATA%\OctoPad` on Windows,
 /// `~/.config/octopad` elsewhere (the Python Linux app hard-codes that path in
@@ -56,6 +58,8 @@ pub struct PlatformBundle {
     pub outputs: Box<dyn Fn() -> Vec<AudioOutput> + Send>,
     /// Lists the installed applications; called on the worker thread.
     pub apps: Box<dyn Fn() -> Vec<AppEntry> + Send>,
+    /// Lists DDC/CI-capable monitors; called on a background thread.
+    pub monitors: Arc<dyn Fn() -> Vec<MonitorInfo> + Send + Sync>,
 }
 
 /// The implementation for the platform this binary was built for.
@@ -66,14 +70,24 @@ pub fn create() -> PlatformBundle {
             system: Box::new(windows::WindowsSystem::new()),
             outputs: Box::new(|| windows::WindowsSystem::new().outputs()),
             apps: Box::new(|| crate::apps::scan(&crate::apps::start_menu_dirs())),
+            monitors: Arc::new(windows::list_monitors),
         }
     }
     #[cfg(target_os = "linux")]
     {
+        let bus_cache = linux::monitor::BusCache::default();
+        let system_cache = bus_cache.clone();
         PlatformBundle {
-            system: Box::new(linux::LinuxSystem::new()),
+            system: Box::new(linux::LinuxSystem::with_bus_cache(
+                linux::proc::SystemRunner,
+                linux::apps::search_dirs(),
+                system_cache,
+            )),
             outputs: Box::new(|| linux::LinuxSystem::new().outputs()),
             apps: Box::new(|| linux::apps::scan(&linux::apps::search_dirs())),
+            monitors: Arc::new(move || {
+                linux::monitor::list_monitors(&linux::proc::SystemRunner, &bus_cache)
+            }),
         }
     }
     #[cfg(not(any(windows, target_os = "linux")))]
@@ -82,6 +96,7 @@ pub fn create() -> PlatformBundle {
             system: Box::new(fallback::UnsupportedPlatform),
             outputs: Box::new(Vec::new),
             apps: Box::new(Vec::new),
+            monitors: Arc::new(Vec::new),
         }
     }
 }

@@ -416,13 +416,23 @@ impl AppState {
                     self.device.firmware_version =
                         Some(hello.version.clone()).filter(|v| !v.is_empty());
                     self.links.set_connected(TransportLink::Wired, true);
+                    self.usb_connected_at = Some(now);
                     events.push(info_console(format!(
                         "[CONNECTED] OctoPad \"{}\" on {}",
                         hello.name, port.name
                     )));
+                    events.extend(self.maybe_auto_switch_monitor(
+                        crate::snapshot::MonitorAutoTrigger::OnUsbConnect,
+                        now,
+                    ));
                     ask_info = true;
                 }
                 SerialEvent::Disconnected { reason } => {
+                    events.extend(self.maybe_auto_switch_monitor(
+                        crate::snapshot::MonitorAutoTrigger::OnUsbDisconnect,
+                        now,
+                    ));
+                    self.usb_connected_at = None;
                     self.serial = TransportState {
                         connected: false,
                         detail: Some(reason.clone()),

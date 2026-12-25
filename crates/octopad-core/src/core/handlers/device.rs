@@ -61,6 +61,7 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
                 manager.release();
             }
             state.serial = TransportState::default();
+            state.usb_connected_at = None;
             state.links.set_connected(TransportLink::Wired, false);
             events.push(Event::toast(Level::Info, "USB port released"));
         }
@@ -69,6 +70,7 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
                 manager.select(name.clone());
             }
             state.serial = TransportState::default();
+            state.usb_connected_at = None;
             state.links.set_connected(TransportLink::Wired, false);
             state.forget_device_if_unplugged();
             events.push(Event::toast(
@@ -87,6 +89,7 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
         }
         Command::SyncFirmwareActions => events.extend(state.start_sync(Instant::now())),
         Command::Quit => {
+            state.usb_connected_at = None;
             if let Some(manager) = state.serial_io.as_mut() {
                 manager.close();
             }

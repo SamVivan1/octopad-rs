@@ -7,10 +7,13 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex, window_corner_radii,
+};
 use gpui_kit::*;
 use octopad_core::{
-    Action, Command, Direction, InputLinkPolicy, Level, ModeId, ThemePref, TimingField, Trigger,
+    Action, Command, Direction, InputLinkPolicy, Level, ModeId, MonitorAutoTrigger, ThemePref,
+    TimingField, Trigger,
 };
 
 use crate::app::{OctoPadApp, WhenExt, pill, title_case};
@@ -28,15 +31,17 @@ pub enum Page {
 pub enum SettingsTab {
     General,
     Pad,
+    Monitor,
     HomeAssistant,
     Updates,
     Console,
 }
 
 impl SettingsTab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::General,
         Self::Pad,
+        Self::Monitor,
         Self::HomeAssistant,
         Self::Updates,
         Self::Console,
@@ -46,6 +51,7 @@ impl SettingsTab {
         match self {
             Self::General => "General",
             Self::Pad => "Pad",
+            Self::Monitor => "Monitor",
             Self::HomeAssistant => "Home Assistant",
             Self::Updates => "Updates",
             Self::Console => "Console",
@@ -525,9 +531,12 @@ impl OctoPadApp {
 
     fn inspector(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette(cx);
+        let radii = window_corner_radii(window, cx);
         let button = &self.snapshot.active_button;
         if self.snapshot.selected_button as usize == octopad_core::config::RESERVED_BUTTON {
-            return self.reserved_inspector(&p).into_any_element();
+            return self
+                .reserved_inspector(&p, radii.bottom_right)
+                .into_any_element();
         }
         // The header stays; the trigger tabs and the action rows scroll, so a
         // button with many actions is still reachable.
@@ -536,6 +545,7 @@ impl OctoPadApp {
             .flex_none()
             .h_full()
             .bg(p.panel())
+            .rounded_br(radii.bottom_right)
             .border_l_1()
             .border_color(p.border())
             .child(
@@ -582,7 +592,7 @@ impl OctoPadApp {
     }
 
     /// B1 controls the pad itself: show what each trigger does, nothing to edit.
-    fn reserved_inspector(&self, p: &Palette) -> impl IntoElement {
+    fn reserved_inspector(&self, p: &Palette, bottom_right: Pixels) -> impl IntoElement {
         let rows = octopad_core::config::RESERVED_BUTTON_ACTIONS
             .iter()
             .map(|(trigger, what)| {
@@ -605,6 +615,7 @@ impl OctoPadApp {
             .flex_none()
             .h_full()
             .bg(p.panel())
+            .rounded_br(bottom_right)
             .border_l_1()
             .border_color(p.border())
             .gap_3()
@@ -1345,6 +1356,7 @@ impl OctoPadApp {
             .child(match tab {
                 SettingsTab::General => self.settings_general(cx).into_any_element(),
                 SettingsTab::Pad => self.settings_pad(cx).into_any_element(),
+                SettingsTab::Monitor => self.settings_monitor(cx).into_any_element(),
                 SettingsTab::HomeAssistant => self.settings_ha(cx).into_any_element(),
                 SettingsTab::Updates => self.page_updates(window, cx).into_any_element(),
                 SettingsTab::Console => self.page_console(window, cx).into_any_element(),
@@ -1593,6 +1605,257 @@ impl OctoPadApp {
     }
 
     /// The Home Assistant server.
+    fn settings_monitor(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use octopad_core::platform::monitor::{COMMON_INPUTS, standard_input_label};
+
+        let p = self.palette(cx);
+        let monitors = &self.snapshot.monitors;
+        let loading = self.snapshot.monitors_loading;
+        let auto = &self.snapshot.monitor_auto_switch;
+
+        let refresh_btn = Button::new("monitor-refresh")
+            .outline()
+            .small()
+            .disabled(loading)
+            .label(if loading { "Scanning…" } else { "Refresh" })
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.send(Command::RefreshMonitors);
+                cx.notify();
+            }));
+
+        let mut monitors_card = card(&p).child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .child(div().text_sm().child("Monitors (DDC/CI)"))
+                .child(div().flex_1())
+                .child(refresh_btn),
+        );
+
+        if monitors.is_empty() && !loading {
+            monitors_card = monitors_card.child(muted_text(
+                &p,
+                "No DDC/CI monitor detected yet. Enable DDC/CI in your monitor OSD. On Linux, install `ddcutil` and join the `i2c` group.",
+            ));
+        } else {
+            for monitor in monitors {
+                let current_label = monitor
+                    .current_input
+                    .map(|code| {
+                        monitor
+                            .inputs
+                            .iter()
+                            .find(|opt| opt.code == code)
+                            .map(|opt| format!("{} (0x{code:02X})", opt.label))
+                            .unwrap_or_else(|| {
+                                format!("{} (0x{code:02X})", standard_input_label(code))
+                            })
+                    })
+                    .unwrap_or_else(|| "Unknown".into());
+                let input_buttons =
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .children(monitor.inputs.iter().map(|opt| {
+                            let mon_id = monitor.id.clone();
+                            let code = opt.code;
+                            let label = opt.label.clone();
+                            let is_current = monitor.current_input == Some(code);
+                            let btn = Button::new(format!("mon-test-{}-{code:02x}", monitor.id))
+                                .small()
+                                .label(format!("Switch to {} (0x{code:02X})", opt.label))
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    app.send(Command::TestMonitorInput {
+                                        monitor_id: Some(mon_id.clone()),
+                                        code,
+                                        label: Some(label.clone()),
+                                    });
+                                    cx.notify();
+                                }));
+                            if is_current {
+                                btn.primary()
+                            } else {
+                                btn.outline()
+                            }
+                        }));
+                monitors_card = monitors_card.child(
+                    v_flex()
+                        .gap_2()
+                        .p_3()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(p.border())
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(div().text_sm().child(monitor.name.clone()))
+                                .child(muted_text(&p, monitor.id.clone()))
+                                .child(div().flex_1())
+                                .child(pill(
+                                    &p,
+                                    if monitor.current_input.is_some() {
+                                        p.ok
+                                    } else {
+                                        p.muted
+                                    },
+                                    &current_label,
+                                )),
+                        )
+                        .when(!monitor.inputs.is_empty(), |this| this.child(input_buttons)),
+                );
+            }
+        }
+
+        let enabled_seg = TabBar::new("monitor-auto-enabled")
+            .segmented()
+            .small()
+            .selected_index(usize::from(auto.enabled))
+            .on_click(cx.listener(|app, index: &usize, _, cx| {
+                let mut next = app.snapshot.monitor_auto_switch.clone();
+                next.enabled = *index == 1;
+                app.send(Command::SetMonitorAutoSwitch { config: next });
+                cx.notify();
+            }))
+            .children(["Off", "On"]);
+
+        let trigger_seg = TabBar::new("monitor-auto-trigger")
+            .segmented()
+            .small()
+            .selected_index(match auto.trigger {
+                MonitorAutoTrigger::OnUsbDisconnect => 0,
+                MonitorAutoTrigger::OnUsbConnect => 1,
+            })
+            .on_click(cx.listener(|app, index: &usize, _, cx| {
+                let mut next = app.snapshot.monitor_auto_switch.clone();
+                next.trigger = if *index == 0 {
+                    MonitorAutoTrigger::OnUsbDisconnect
+                } else {
+                    MonitorAutoTrigger::OnUsbConnect
+                };
+                app.send(Command::SetMonitorAutoSwitch { config: next });
+                cx.notify();
+            }))
+            .children(["When USB disconnects", "When USB connects"]);
+
+        let chosen_mon = auto.monitor_id.as_deref();
+        let monitor_pick = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child({
+                let btn = Button::new("auto-mon-any")
+                    .small()
+                    .label("Auto (first)")
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        let mut next = app.snapshot.monitor_auto_switch.clone();
+                        next.monitor_id = None;
+                        app.send(Command::SetMonitorAutoSwitch { config: next });
+                        cx.notify();
+                    }));
+                if chosen_mon.is_none() {
+                    btn.primary()
+                } else {
+                    btn.outline()
+                }
+            })
+            .children(monitors.iter().map(|monitor| {
+                let mon_id = monitor.id.clone();
+                let selected = chosen_mon == Some(mon_id.as_str());
+                let btn = Button::new(format!("auto-mon-{}", monitor.id))
+                    .small()
+                    .label(monitor.name.clone())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        let mut next = app.snapshot.monitor_auto_switch.clone();
+                        next.monitor_id = Some(mon_id.clone());
+                        app.send(Command::SetMonitorAutoSwitch { config: next });
+                        cx.notify();
+                    }));
+                if selected {
+                    btn.primary()
+                } else {
+                    btn.outline()
+                }
+            }));
+
+        let active_monitor = match chosen_mon {
+            Some(id) => monitors.iter().find(|m| m.id == id),
+            None => monitors.first(),
+        };
+        let target_options: Vec<(u8, String)> = active_monitor
+            .filter(|m| !m.inputs.is_empty())
+            .map(|m| m.inputs.iter().map(|i| (i.code, i.label.clone())).collect())
+            .unwrap_or_else(|| {
+                COMMON_INPUTS
+                    .iter()
+                    .map(|(code, label)| (*code, (*label).to_string()))
+                    .collect()
+            });
+        let target_pick = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .children(target_options.into_iter().map(|(code, label)| {
+                let selected = auto.target_input == Some(code);
+                let btn = Button::new(format!("auto-in-{code:02x}"))
+                    .small()
+                    .label(format!("{label} (0x{code:02X})"))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        let mut next = app.snapshot.monitor_auto_switch.clone();
+                        next.target_input = Some(code);
+                        next.target_label = Some(label.clone());
+                        app.send(Command::SetMonitorAutoSwitch { config: next });
+                        cx.notify();
+                    }));
+                if selected {
+                    btn.primary()
+                } else {
+                    btn.outline()
+                }
+            }));
+
+        let auto_card = card(&p)
+            .child(div().text_sm().child("Auto-switch with USB switcher"))
+            .child(muted_text(
+                &p,
+                "When OctoPad is plugged into your USB switcher, this machine can switch the monitor automatically via DDC/CI whenever you toggle the switcher. Saved per machine in ui.json.",
+            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(muted_text(&p, "Auto-switch"))
+                    .child(div().flex_1())
+                    .child(enabled_seg),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(muted_text(&p, "Trigger"))
+                    .child(div().flex_1())
+                    .child(trigger_seg),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(muted_text(&p, "Monitor"))
+                    .child(monitor_pick),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(muted_text(&p, "Target input (the other computer's port)"))
+                    .child(target_pick),
+            )
+            .child(muted_text(
+                &p,
+                "Safety: ignores firmware USB release, waits for a stable 3 s connection, applies a 3 s cooldown, and skips switching if the monitor is already on the target input.",
+            ));
+
+        settings_body("settings-monitor")
+            .child(monitors_card)
+            .child(auto_card)
+    }
+
     fn settings_ha(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
         settings_body("settings-ha").child(

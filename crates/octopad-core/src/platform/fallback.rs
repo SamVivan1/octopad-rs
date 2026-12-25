@@ -1,7 +1,7 @@
 //! The platform for builds without a native implementation: every call fails by
 //! saying so (invariant 5: never a silent no-op).
 
-use crate::actions::{ActionResult, AudioOutput, SystemActions};
+use crate::actions::{ActionResult, AudioOutput, MonitorInfo, SystemActions};
 
 /// The platform until a real one is wired: every call fails by saying so.
 pub struct UnsupportedPlatform;
@@ -48,6 +48,15 @@ impl SystemActions for UnsupportedPlatform {
     }
     fn outputs(&mut self) -> Vec<AudioOutput> {
         Vec::new()
+    }
+    fn monitors(&mut self) -> Vec<MonitorInfo> {
+        Vec::new()
+    }
+    fn monitor_input(&mut self, _: Option<&str>) -> Option<u8> {
+        None
+    }
+    fn set_monitor_input(&mut self, _: Option<&str>, _: u8) -> ActionResult {
+        self.no("Monitor input switching")
     }
     fn script(&mut self, _: &str) -> ActionResult {
         self.no("Scripts")

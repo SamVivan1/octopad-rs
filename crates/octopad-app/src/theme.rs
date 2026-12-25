@@ -6,8 +6,12 @@
 //! and key tiles, so they are read from that same theme instead of a second,
 //! hand-picked set; the app and the kit can then never disagree.
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, BoxShadow, Hsla, Rgba, hsla, point, px, rgb};
+use gpui_kit::{App, BoxShadow, Hsla, Pixels, Rgba, hsla, point, px, rgb};
 use octopad_core::ThemePref;
+
+/// Rounded window corner radius for client-decorated windows (Linux).
+/// Matches `theme.radius_lg` and the Soft Neo palette.
+pub const WINDOW_RADIUS: Pixels = px(16.);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
@@ -169,12 +173,14 @@ fn paint(theme: &mut Theme, dark: bool) {
 
     theme.radius = px(12.);
     theme.radius_lg = px(16.);
+    theme.window_radius = WINDOW_RADIUS;
 
     theme.background = bg;
     theme.foreground = text;
     theme.muted = sunken;
     theme.muted_foreground = muted;
     theme.border = border;
+    theme.window_border = border;
     // Outlines must read as controls, so they are stronger than card edges.
     theme.input = if dark { hex(0x434a5a) } else { hex(0xaab1bf) };
     theme.ring = accent;
@@ -265,6 +271,16 @@ mod tests {
             paint(&mut theme, dark);
             assert_eq!(theme.button_primary, hex(scheme.accent));
             assert_eq!(theme.button_primary_foreground, hex(scheme.accent_fg));
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn window_corners_and_border_follow_the_theme() {
+        for (dark, scheme) in [(true, &DARK), (false, &LIGHT)] {
+            let mut theme = Theme::default();
+            paint(&mut theme, dark);
+            assert_eq!(theme.window_radius, WINDOW_RADIUS);
+            assert_eq!(theme.window_border, hex(scheme.border));
         }
     }
 }

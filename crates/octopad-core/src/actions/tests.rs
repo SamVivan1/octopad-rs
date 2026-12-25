@@ -9,6 +9,7 @@ struct Fake {
     calls: Vec<String>,
     default_output: String,
     fail_switch: bool,
+    current_input: Option<u8>,
 }
 
 impl Fake {
@@ -62,6 +63,22 @@ impl SystemActions for Fake {
             name: "x".into(),
             is_default: true,
         }]
+    }
+    fn monitors(&mut self) -> Vec<MonitorInfo> {
+        Vec::new()
+    }
+    fn monitor_input(&mut self, _: Option<&str>) -> Option<u8> {
+        self.current_input
+    }
+    fn set_monitor_input(&mut self, monitor_id: Option<&str>, code: u8) -> ActionResult {
+        if self.fail_switch {
+            return ActionResult::fail("ddc failed");
+        }
+        self.current_input = Some(code);
+        self.rec(format!(
+            "monitor {} 0x{code:02x}",
+            monitor_id.unwrap_or("auto")
+        ))
     }
     fn script(&mut self, script: &str) -> ActionResult {
         self.rec(format!("script {script}"))
@@ -402,5 +419,71 @@ fn an_empty_or_all_none_sequence_does_nothing() {
     assert!(
         exec.run_sequence(&[Action::none(), Action::new("none")], &mut |_| {})
             .is_empty()
+    );
+}
+
+#[test]
+fn monitor_input_requires_at_least_one_input() {
+    let (result, _) = exec(Action::new("monitor_input").with("inputs", json!([])));
+    assert_eq!(result, ActionResult::fail("No monitor input selected"));
+}
+
+#[test]
+fn monitor_input_direct_and_skip_if_current() {
+    let action = Action::new("monitor_input")
+        .with("monitor", "GBT:GS27FA")
+        .with("inputs", json!([{"code": 15, "label": "DisplayPort-1"}]));
+    let (result, system) = exec(action.clone());
+    assert!(result.ok);
+    assert_eq!(system.calls, ["monitor GBT:GS27FA 0x0f"]);
+
+    let mut system = Fake {
+        current_input: Some(0x0f),
+        ..Fake::default()
+    };
+    let mut pad = Pad::default();
+    let skip_action = action.with("skipIfCurrent", true);
+    let (result, _) = run(skip_action.clone(), &mut system, &mut pad);
+    assert!(result.ok);
+    assert!(system.calls.is_empty(), "must skip when already on target");
+    assert!(result.message.contains("already"));
+
+    system.current_input = Some(0x12);
+    let (result, _) = run(skip_action, &mut system, &mut pad);
+    assert!(result.ok);
+    assert_eq!(system.calls, ["monitor GBT:GS27FA 0x0f"]);
+}
+
+#[test]
+fn monitor_input_cycles_through_configured_inputs() {
+    let action = Action::new("monitor_input").with(
+        "inputs",
+        json!([
+            {"code": "0x0f", "label": "DisplayPort-1"},
+            {"code": 0x12, "label": "HDMI-2"}
+        ]),
+    );
+    let mut system = Fake {
+        current_input: Some(0x0f),
+        ..Fake::default()
+    };
+    let mut pad = Pad::default();
+
+    let (first, _) = run(action.clone(), &mut system, &mut pad);
+    assert_eq!(first, ActionResult::ok("Monitor input: HDMI-2 (0x12)"));
+    assert_eq!(system.calls, ["monitor auto 0x12"]);
+
+    let (second, _) = run(action.clone(), &mut system, &mut pad);
+    assert_eq!(
+        second,
+        ActionResult::ok("Monitor input: DisplayPort-1 (0x0F)")
+    );
+    assert_eq!(system.calls, ["monitor auto 0x12", "monitor auto 0x0f"]);
+
+    system.current_input = None;
+    let (fallback, _) = run(action, &mut system, &mut pad);
+    assert_eq!(
+        fallback,
+        ActionResult::ok("Monitor input: DisplayPort-1 (0x0F)")
     );
 }

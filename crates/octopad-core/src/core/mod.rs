@@ -149,6 +149,8 @@ impl Core {
             state.audio_outputs = (state.outputs_source)();
             state.apps_source = platform.apps;
             state.apps = (state.apps_source)();
+            state.monitors_source = platform.monitors;
+            state.start_monitor_refresh();
         }
 
         let worker_snapshot = snapshot.clone();
@@ -171,7 +173,12 @@ impl Core {
                             events.extend(ha_events);
                             let (update_events, update_changed) = state.poll_updates(now);
                             events.extend(update_events);
-                            if !events.is_empty() || ha_changed || update_changed {
+                            let monitors_changed = state.poll_monitors();
+                            if !events.is_empty()
+                                || ha_changed
+                                || update_changed
+                                || monitors_changed
+                            {
                                 for event in events.drain(..) {
                                     broadcast(&worker_subscribers, Update::Event(event));
                                 }

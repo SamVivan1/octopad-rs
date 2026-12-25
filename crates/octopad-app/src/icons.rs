@@ -13,6 +13,7 @@ icon_assets!(
         House,
         Keyboard,
         Layers,
+        Monitor,
         MonitorSmartphone,
         MousePointerClick,
         Music,

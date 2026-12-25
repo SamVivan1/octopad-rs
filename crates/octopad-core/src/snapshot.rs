@@ -6,9 +6,39 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::actions::AudioOutput;
+use crate::actions::{AudioOutput, MonitorInfo};
 use crate::config::{Button, Config, ModeId, Trigger};
 use crate::link::LinkStatus;
+
+/// Which USB event triggers automatic monitor switching when the pad sits on
+/// a USB switcher.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitorAutoTrigger {
+    /// Switch away when the pad leaves this computer (works on all monitors
+    /// because the active video host sends DDC/CI).
+    #[default]
+    OnUsbDisconnect,
+    /// Pull the monitor here when the pad arrives on this computer (requires
+    /// a monitor that accepts DDC/CI on inactive inputs).
+    OnUsbConnect,
+}
+
+/// Machine-local settings for switching a monitor automatically with a USB
+/// switcher. Stored in `ui.json`, never in the shared `config.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorAutoSwitch {
+    pub enabled: bool,
+    #[serde(default)]
+    pub trigger: MonitorAutoTrigger,
+    #[serde(default)]
+    pub monitor_id: Option<String>,
+    #[serde(default)]
+    pub target_input: Option<u8>,
+    #[serde(default)]
+    pub target_label: Option<String>,
+}
 
 /// How the window picks light or dark. A preference only: the colours belong
 /// to the window, the core just remembers the choice.
@@ -201,6 +231,12 @@ pub struct Snapshot {
     pub apps: Vec<AppEntry>,
     /// Active output devices, for the `audio_output` action's chooser.
     pub audio_outputs: Vec<AudioOutput>,
+    /// DDC/CI-capable monitors detected on this machine.
+    pub monitors: Vec<MonitorInfo>,
+    /// True while a background monitor scan is running.
+    pub monitors_loading: bool,
+    /// Machine-local auto-switch settings for USB switcher workflows.
+    pub monitor_auto_switch: MonitorAutoSwitch,
     pub ha: HaState,
     pub updates: UpdateState,
     pub theme: ThemePref,
@@ -238,6 +274,9 @@ impl Default for Snapshot {
             pad_synced: None,
             apps: Vec::new(),
             audio_outputs: Vec::new(),
+            monitors: Vec::new(),
+            monitors_loading: false,
+            monitor_auto_switch: MonitorAutoSwitch::default(),
             ha: HaState::default(),
             updates: UpdateState::default(),
             theme: ThemePref::default(),

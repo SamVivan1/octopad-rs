@@ -7,7 +7,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::config::{MEDIA_KEYS, SYSTEM_ACTION_PRESETS};
 use octopad_core::platform::keys::key_from_press;
@@ -834,6 +834,137 @@ impl OctoPadApp {
                     .gap_2()
                     .child(self.field_row("Cycle through", chips, cx))
                     .child(note(&p, "Each press switches to the next chosen output."))
+                    .child(refresh)
+                    .into_any_element()
+            }
+            "monitor_input" => {
+                use octopad_core::platform::monitor::{
+                    COMMON_INPUTS, parse_vcp_code, standard_input_label,
+                };
+
+                let chosen_monitor = action.str_field("monitor").to_string();
+                let monitors = &self.snapshot.monitors;
+                let monitor_chips = h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(self.chip(
+                        id("mon-auto"),
+                        "Auto (first)",
+                        chosen_monitor.is_empty(),
+                        (trigger, index),
+                        cx,
+                        |action| {
+                            action.fields.insert("monitor".into(), json!(""));
+                            true
+                        },
+                    ))
+                    .children(monitors.iter().map(|monitor| {
+                        let mon_id = monitor.id.clone();
+                        let on = chosen_monitor == mon_id;
+                        self.chip(
+                            id(&format!("mon-{mon_id}")),
+                            monitor.name.clone(),
+                            on,
+                            (trigger, index),
+                            cx,
+                            move |action| {
+                                action
+                                    .fields
+                                    .insert("monitor".into(), json!(mon_id.clone()));
+                                true
+                            },
+                        )
+                        .into_any_element()
+                    }));
+
+                let active_monitor = if chosen_monitor.is_empty() {
+                    monitors.first()
+                } else {
+                    monitors.iter().find(|m| m.id == chosen_monitor)
+                };
+                let available_inputs: Vec<(u8, String)> = active_monitor
+                    .filter(|m| !m.inputs.is_empty())
+                    .map(|m| m.inputs.iter().map(|i| (i.code, i.label.clone())).collect())
+                    .unwrap_or_else(|| {
+                        COMMON_INPUTS
+                            .iter()
+                            .map(|(code, label)| (*code, (*label).to_string()))
+                            .collect()
+                    });
+
+                let configured = action.array_field("inputs");
+                let is_input_chosen = |code: u8| {
+                    configured.iter().any(|item| {
+                        item.as_object()
+                            .and_then(|obj| obj.get("code"))
+                            .and_then(parse_vcp_code)
+                            == Some(code)
+                    })
+                };
+                let input_chips =
+                    h_flex()
+                        .gap_1()
+                        .flex_wrap()
+                        .children(available_inputs.into_iter().map(|(code, label)| {
+                            let on = is_input_chosen(code);
+                            let display = format!("{label} (0x{code:02X})");
+                            self.chip(
+                                id(&format!("in-{code:02x}")),
+                                display,
+                                on,
+                                (trigger, index),
+                                cx,
+                                move |action| {
+                                    let mut inputs = action.array_field("inputs");
+                                    let at = inputs.iter().position(|item| {
+                                        item.as_object()
+                                            .and_then(|obj| obj.get("code"))
+                                            .and_then(parse_vcp_code)
+                                            == Some(code)
+                                    });
+                                    match at {
+                                        Some(at) => {
+                                            inputs.remove(at);
+                                        }
+                                        None => {
+                                            let label = if label.is_empty() {
+                                                standard_input_label(code)
+                                            } else {
+                                                label.clone()
+                                            };
+                                            inputs.push(json!({"code": code, "label": label}));
+                                        }
+                                    }
+                                    action.fields.insert("inputs".into(), Value::Array(inputs));
+                                    true
+                                },
+                            )
+                            .into_any_element()
+                        }));
+
+                let loading = self.snapshot.monitors_loading;
+                let refresh = Button::new(id("refresh-monitors"))
+                    .link()
+                    .xsmall()
+                    .disabled(loading)
+                    .label(if loading {
+                        "Scanning monitors…"
+                    } else {
+                        "Refresh monitors"
+                    })
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.send(Command::RefreshMonitors);
+                        cx.notify();
+                    }));
+
+                v_flex()
+                    .gap_2()
+                    .child(self.field_row("Monitor", monitor_chips, cx))
+                    .child(self.field_row("Input(s)", input_chips, cx))
+                    .child(note(
+                        &p,
+                        "Pick 1 input to switch directly, or 2+ inputs to cycle on each press.",
+                    ))
                     .child(refresh)
                     .into_any_element()
             }

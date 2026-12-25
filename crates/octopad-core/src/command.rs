@@ -187,6 +187,21 @@ pub enum Command {
     /// Re-read the sound devices for the `audio_output` chooser.
     RefreshAudioOutputs,
 
+    // ---- monitors --------------------------------------------------------
+    /// Scan DDC/CI-capable monitors in the background.
+    RefreshMonitors,
+    /// Switch a monitor input immediately from Settings.
+    TestMonitorInput {
+        monitor_id: Option<String>,
+        code: u8,
+        #[serde(default)]
+        label: Option<String>,
+    },
+    /// Save machine-local auto-switch settings in `ui.json`.
+    SetMonitorAutoSwitch {
+        config: crate::snapshot::MonitorAutoSwitch,
+    },
+
     // ---- updates ---------------------------------------------------------
     CheckUpdates,
     InstallAppUpdate,
@@ -270,6 +285,9 @@ impl Command {
             Self::CallHaService { .. } => "callHaService",
             Self::RescanApps => "rescanApps",
             Self::RefreshAudioOutputs => "refreshAudioOutputs",
+            Self::RefreshMonitors => "refreshMonitors",
+            Self::TestMonitorInput { .. } => "testMonitorInput",
+            Self::SetMonitorAutoSwitch { .. } => "setMonitorAutoSwitch",
             Self::CheckUpdates => "checkUpdates",
             Self::InstallAppUpdate => "installAppUpdate",
             Self::InstallFirmware { .. } => "installFirmware",

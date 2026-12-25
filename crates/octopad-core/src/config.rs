@@ -223,12 +223,13 @@ impl Action {
     }
 
     /// The types accepted by [`default_action`].
-    pub const KINDS: [(&'static str, &'static str); 13] = [
+    pub const KINDS: [(&'static str, &'static str); 14] = [
         ("none", "None / Off"),
         ("shortcut", "Keyboard Shortcut"),
         ("text", "Text / Auto String"),
         ("media", "Media Control"),
         ("audio_output", "Audio Output (Switch)"),
+        ("monitor_input", "Monitor Input (DDC/CI)"),
         ("launch_app", "Launch Application"),
         ("system_action", "System Action (Preset)"),
         ("bash_script", "Script / Command"),
@@ -466,6 +467,9 @@ pub fn default_action(kind: &str) -> Action {
         "text" => Action::new("text").with("text", json!("")),
         "media" => Action::new("media").with("mediaKey", json!("")),
         "audio_output" => Action::new("audio_output").with("sinks", json!([])),
+        "monitor_input" => Action::new("monitor_input")
+            .with("monitor", json!(""))
+            .with("inputs", json!([])),
         "launch_app" => Action::new("launch_app")
             .with("desktopId", json!(""))
             .with("appName", json!("")),
@@ -503,6 +507,7 @@ impl Action {
             "text" => !self.str_field("text").is_empty(),
             "media" => has("mediaKey"),
             "audio_output" => !self.array_field("sinks").is_empty(),
+            "monitor_input" => !self.array_field("inputs").is_empty(),
             "launch_app" => has("desktopId") || has("path"),
             "system_action" => has("presetId"),
             "bash_script" => has("script"),
@@ -539,6 +544,32 @@ impl Action {
             ),
             "media" => self.str_field("mediaKey").replace('_', " "),
             "audio_output" => format!("{} sinks", self.array_field("sinks").len()),
+            "monitor_input" => {
+                let labels: Vec<String> = self
+                    .array_field("inputs")
+                    .into_iter()
+                    .filter_map(|item| {
+                        let obj = item.as_object()?;
+                        let code = crate::platform::monitor::parse_vcp_code(obj.get("code")?)?;
+                        let label = obj
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map_or_else(
+                                || crate::platform::monitor::standard_input_label(code),
+                                ToOwned::to_owned,
+                            );
+                        Some(label)
+                    })
+                    .collect();
+                match labels.len() {
+                    0 => "Not set up yet".into(),
+                    1 => labels[0].clone(),
+                    2 => format!("{} ↔ {}", labels[0], labels[1]),
+                    n => format!("{n} inputs"),
+                }
+            }
             "launch_app" => match self.str_field("appName") {
                 "" => match self.str_field("desktopId") {
                     "" => self.str_field("path").into(),
@@ -579,6 +610,7 @@ impl Action {
             "bash_script" => "Run Script".to_string(),
             "ha_webhook" => "HA Webhook".to_string(),
             "audio_output" => "Switch Audio".to_string(),
+            "monitor_input" => "Switch Monitor".to_string(),
             "launch_app" => match self.str_field("appName") {
                 "" => "Launch App".to_string(),
                 name => name.to_string(),
@@ -1141,5 +1173,30 @@ mod tests {
             Config::from_value(&apply_builtin_preset("productivity")).expect("valid");
         assert_eq!(productivity.modes[0].buttons[4].label, "VS Code");
         assert_eq!(default_value(), default_value());
+    }
+
+    #[test]
+    fn monitor_input_action_round_trips_and_summarises() {
+        let mut config = default_config();
+        let action = Action::new("monitor_input")
+            .with("monitor", "GBT:GS27FA")
+            .with(
+                "inputs",
+                json!([
+                    {"code": 15, "label": "DisplayPort-1"},
+                    {"code": 18, "label": "HDMI-2"}
+                ]),
+            );
+        assert!(action.is_ready());
+        assert_eq!(action.summary(), "DisplayPort-1 ↔ HDMI-2");
+        assert_eq!(action.auto_label().as_deref(), Some("Switch Monitor"));
+        assert!(!default_action("monitor_input").is_ready());
+
+        config.modes[0].buttons[2].single = TriggerSlot::from_actions(vec![action.clone()]);
+        let round_tripped = Config::from_value(&normalize_value(config.to_value())).unwrap();
+        assert_eq!(
+            round_tripped.modes[0].buttons[2].single.as_slice()[0],
+            action
+        );
     }
 }

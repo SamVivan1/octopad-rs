@@ -40,6 +40,7 @@ pub mod storage;
 pub mod transport;
 pub mod update;
 
+pub use actions::{MonitorInfo, MonitorInputOption};
 pub use command::{Command, FirmwareTransport, TimingField};
 pub use config::{Action, Button, Config, InputLinkPolicy, Mode, ModeId, Trigger, TriggerSlot};
 pub use core::{Core, CoreOptions, Update};
@@ -47,7 +48,7 @@ pub use error::{CoreError, Problem};
 pub use event::{Direction, Event, Level};
 pub use link::{LinkManager, LinkStatus};
 pub use protocol::{ButtonEvent, Hello, TransportLink};
-pub use snapshot::{PadPress, Snapshot, ThemePref};
+pub use snapshot::{MonitorAutoSwitch, MonitorAutoTrigger, PadPress, Snapshot, ThemePref};
 pub use storage::CorePaths;
 
 /// The core API version, for an interface that needs to negotiate.

@@ -99,6 +99,13 @@ The Rust app reads and writes the same `config.json` as the Python apps
   profile content — the same rule as `state.py`.
 - **The host slot is machine-local.** Importing a profile, applying a preset or
   resetting keeps this machine's `hostSlot`.
+- **Monitor switching is DDC/CI (VCP `0x60`).** The `monitor_input` action
+  stores a target monitor id (optional) and one or more `{code, label}` inputs
+  (1 entry switches directly; 2+ cycle past the current input). Auto-switching
+  when OctoPad moves across a USB switcher (`monitorAutoSwitch`) lives in the
+  machine-local `ui.json`, because each computer points at the other's video
+  port. Linux uses `ddcutil` with a cached `--bus`; Windows calls native Win32
+  `dxva2`.
 
 Files live in `%APPDATA%\OctoPad` (`CorePaths::shared()`); tests use
 `CoreOptions::at(tempdir)` so they never touch the user's data. Writes are

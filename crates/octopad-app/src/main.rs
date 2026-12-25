@@ -26,6 +26,10 @@ fn window_options(bounds: WindowBounds) -> WindowOptions {
         titlebar: Some(TitleBar::title_bar_options()),
         // The title bar handles its own dragging and double click.
         app_owns_titlebar_drag: true,
+        // Request client-side decorations on Linux (Wayland/X11) so `WindowBorder`
+        // draws the rounded frame and shadow; Windows ignores it and keeps native
+        // DWM rounding and Snap Layouts.
+        window_decorations: Some(WindowDecorations::Client),
         window_bounds: Some(bounds),
         window_min_size: Some(size(px(940.), px(620.))),
         ..TitleBar::window_options()

@@ -1,6 +1,8 @@
 //! Windows implementation of [`SystemActions`]: `SendInput`, Core Audio,
 //! `IPolicyConfig`, the shell and `cmd.exe`.
 
+mod monitor;
+
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,9 +27,13 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{GUID, HSTRING, IUnknown, Interface, PCWSTR, w};
 
-use crate::actions::{ActionResult, AudioOutput, SystemActions};
+use crate::actions::{ActionResult, AudioOutput, MonitorInfo, SystemActions};
 use crate::platform::keys::{self, KeyEvent};
 use crate::platform::{mute_message, volume_message, volume_target};
+
+pub fn list_monitors() -> Vec<MonitorInfo> {
+    monitor::list_monitors()
+}
 
 /// Endpoint volume of the default speakers; `None` when Core Audio is unusable.
 fn endpoint_volume(flow: EDataFlow) -> Option<IAudioEndpointVolume> {
@@ -373,6 +379,15 @@ impl SystemActions for WindowsSystem {
     }
     fn outputs(&mut self) -> Vec<AudioOutput> {
         list_outputs().unwrap_or_default()
+    }
+    fn monitors(&mut self) -> Vec<MonitorInfo> {
+        monitor::list_monitors()
+    }
+    fn monitor_input(&mut self, monitor_id: Option<&str>) -> Option<u8> {
+        monitor::get_input(monitor_id)
+    }
+    fn set_monitor_input(&mut self, monitor_id: Option<&str>, code: u8) -> ActionResult {
+        monitor::set_input(monitor_id, code)
     }
     fn script(&mut self, script: &str) -> ActionResult {
         use std::os::windows::process::CommandExt;

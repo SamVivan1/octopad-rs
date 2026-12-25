@@ -38,6 +38,24 @@ pub struct AudioOutput {
     pub is_default: bool,
 }
 
+/// One DDC/CI VCP `0x60` (Input Source) option reported by a monitor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorInputOption {
+    pub code: u8,
+    pub label: String,
+}
+
+/// One DDC/CI-capable monitor discovered on this machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorInfo {
+    pub id: String,
+    pub name: String,
+    pub current_input: Option<u8>,
+    pub inputs: Vec<MonitorInputOption>,
+}
+
 /// What an operating system must be able to do.
 pub trait SystemActions: Send {
     fn shortcut(&mut self, modifiers: &[String], key: &str) -> ActionResult;
@@ -54,6 +72,9 @@ pub trait SystemActions: Send {
     fn launch(&mut self, target: &str) -> ActionResult;
     fn switch_output(&mut self, device_id: &str) -> ActionResult;
     fn outputs(&mut self) -> Vec<AudioOutput>;
+    fn monitors(&mut self) -> Vec<MonitorInfo>;
+    fn monitor_input(&mut self, monitor_id: Option<&str>) -> Option<u8>;
+    fn set_monitor_input(&mut self, monitor_id: Option<&str>, code: u8) -> ActionResult;
     /// Run a script in the background; never waits for it.
     fn script(&mut self, script: &str) -> ActionResult;
 }
@@ -113,6 +134,7 @@ impl Executor<'_> {
                 key => self.system.media(key),
             },
             "audio_output" => self.audio_output(action),
+            "monitor_input" => self.monitor_input(action),
             "launch_app" => {
                 let target = match action.str_field("desktopId") {
                     "" => action.str_field("path"),
@@ -246,6 +268,62 @@ impl Executor<'_> {
             .filter(|text| !text.is_empty())
             .map_or_else(|| target.clone(), ToOwned::to_owned);
         ActionResult::ok(format!("Audio output: {label}"))
+    }
+
+    /// Switches a monitor's DDC/CI input source (VCP `0x60`): one entry sets
+    /// it directly; two or more cycle past the current input.
+    fn monitor_input(&mut self, action: &Action) -> ActionResult {
+        use crate::platform::monitor::{next_input_in_cycle, parse_vcp_code, standard_input_label};
+
+        let monitor = action.str_field("monitor").trim();
+        let monitor_id =
+            (!monitor.is_empty() && !monitor.eq_ignore_ascii_case("auto")).then_some(monitor);
+        let inputs: Vec<(u8, String)> = action
+            .fields
+            .get("inputs")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let obj = item.as_object()?;
+                        let code = parse_vcp_code(obj.get("code")?)?;
+                        let label = obj
+                            .get("label")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .filter(|text| !text.is_empty())
+                            .map_or_else(|| standard_input_label(code), ToOwned::to_owned);
+                        Some((code, label))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if inputs.is_empty() {
+            return ActionResult::fail("No monitor input selected");
+        }
+        let skip_if_current = action
+            .fields
+            .get("skipIfCurrent")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if inputs.len() == 1 {
+            let (code, label) = &inputs[0];
+            if skip_if_current && self.system.monitor_input(monitor_id) == Some(*code) {
+                return ActionResult::ok(format!("Monitor already on {label} (0x{code:02X})"));
+            }
+            return self.system.set_monitor_input(monitor_id, *code);
+        }
+        let current = self.system.monitor_input(monitor_id);
+        let Some((code, label)) = next_input_in_cycle(&inputs, current) else {
+            return ActionResult::fail("No monitor input selected");
+        };
+        let result = self.system.set_monitor_input(monitor_id, code);
+        if result.ok {
+            ActionResult::ok(format!("Monitor input: {label} (0x{code:02X})"))
+        } else {
+            result
+        }
     }
 
     fn system_preset(&mut self, preset: &str) -> ActionResult {

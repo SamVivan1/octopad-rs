@@ -3,11 +3,12 @@
 //! same order of preference, the same messages.
 
 pub mod apps;
+pub mod monitor;
 pub mod proc;
 
 use std::path::PathBuf;
 
-use crate::actions::{ActionResult, AudioOutput, SystemActions};
+use crate::actions::{ActionResult, AudioOutput, MonitorInfo, SystemActions};
 use proc::{Output, Runner, SystemRunner};
 
 const MODIFIER_ORDER: [&str; 4] = ["ctrl", "alt", "shift", "super"];
@@ -118,6 +119,7 @@ fn ydotool_combo(modifiers: &[&str], key: &str) -> Vec<String> {
 pub struct LinuxSystem<R: Runner = SystemRunner> {
     runner: R,
     app_dirs: Vec<PathBuf>,
+    bus_cache: monitor::BusCache,
 }
 
 impl LinuxSystem {
@@ -134,7 +136,15 @@ impl Default for LinuxSystem {
 
 impl<R: Runner> LinuxSystem<R> {
     pub fn with(runner: R, app_dirs: Vec<PathBuf>) -> Self {
-        Self { runner, app_dirs }
+        Self::with_bus_cache(runner, app_dirs, monitor::BusCache::default())
+    }
+
+    pub fn with_bus_cache(runner: R, app_dirs: Vec<PathBuf>, bus_cache: monitor::BusCache) -> Self {
+        Self {
+            runner,
+            app_dirs,
+            bus_cache,
+        }
     }
 
     /// Run a tool; success says which command ran, like the Python `_run`.
@@ -540,6 +550,18 @@ impl<R: Runner> SystemActions for LinuxSystem<R> {
                 name,
             })
             .collect()
+    }
+
+    fn monitors(&mut self) -> Vec<MonitorInfo> {
+        monitor::list_monitors(&self.runner, &self.bus_cache)
+    }
+
+    fn monitor_input(&mut self, monitor_id: Option<&str>) -> Option<u8> {
+        monitor::get_input(&self.runner, &self.bus_cache, monitor_id)
+    }
+
+    fn set_monitor_input(&mut self, monitor_id: Option<&str>, code: u8) -> ActionResult {
+        monitor::set_input(&self.runner, &self.bus_cache, monitor_id, code)
     }
 
     fn script(&mut self, script: &str) -> ActionResult {

@@ -17,6 +17,7 @@ use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, WindowExt as _, h_flex, v_flex,
+    window_corner_radii,
 };
 use gpui_kit::*;
 use octopad_core::{
@@ -934,6 +935,7 @@ impl OctoPadApp {
 
     fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
+        let radii = window_corner_radii(window, cx);
         h_flex()
             .id("titlebar")
             .w_full()
@@ -943,6 +945,8 @@ impl OctoPadApp {
             .gap_3()
             .items_center()
             .bg(p.bg())
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
             .border_b_1()
             .border_color(p.border())
             .window_control_area(WindowControlArea::Drag)
@@ -1181,8 +1185,9 @@ impl OctoPadApp {
             ))
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
+        let radii = window_corner_radii(window, cx);
         let collapsed = self.sidebar_collapsed;
         let pending = self.snapshot.updates.pending_count();
         let menu = SidebarMenu::new().children(PAGES.map(|(page, label, icon)| {
@@ -1216,6 +1221,7 @@ impl OctoPadApp {
         Sidebar::<SidebarMenu>::new("nav")
             .w(px(if collapsed { 48. } else { 200. }))
             .collapsed(collapsed)
+            .rounded_bl(radii.bottom_left)
             .child(menu)
             .footer(
                 SidebarFooter::new().child(div().px_2().text_xs().text_color(p.muted()).child(
@@ -1302,10 +1308,16 @@ impl Render for OctoPadApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_target(window, cx);
         let p = self.palette(cx);
+        let radii = window_corner_radii(window, cx);
         let page = self.page;
         v_flex()
             .track_focus(&self.focus)
             .size_full()
+            .overflow_hidden()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .bg(p.bg())
             .text_color(p.text())
             .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
@@ -1337,27 +1349,37 @@ impl Render for OctoPadApp {
             }))
             .child(self.title_bar(window, cx))
             .child(
-                h_flex().flex_1().min_h_0().child(self.sidebar(cx)).child(
-                    v_flex().flex_1().min_w_0().h_full().child(
-                        // A new page fades in; the animation id carries the page so
-                        // it restarts on every switch and not on every repaint.
-                        div()
-                            .size_full()
-                            .flex()
-                            .flex_col()
-                            .child(match page {
-                                Page::Buttons => self.page_buttons(window, cx).into_any_element(),
-                                Page::Profiles => self.page_profiles(window, cx).into_any_element(),
-                                Page::Settings => self.page_settings(window, cx).into_any_element(),
-                            })
-                            .with_animation(
-                                ("page", page as usize),
-                                Animation::new(Duration::from_millis(220))
-                                    .with_easing(ease_out_quint()),
-                                |element, delta| element.opacity(delta),
-                            ),
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.sidebar(window, cx))
+                    .child(
+                        v_flex().flex_1().min_w_0().h_full().child(
+                            // A new page fades in; the animation id carries the page so
+                            // it restarts on every switch and not on every repaint.
+                            div()
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .child(match page {
+                                    Page::Buttons => {
+                                        self.page_buttons(window, cx).into_any_element()
+                                    }
+                                    Page::Profiles => {
+                                        self.page_profiles(window, cx).into_any_element()
+                                    }
+                                    Page::Settings => {
+                                        self.page_settings(window, cx).into_any_element()
+                                    }
+                                })
+                                .with_animation(
+                                    ("page", page as usize),
+                                    Animation::new(Duration::from_millis(220))
+                                        .with_easing(ease_out_quint()),
+                                    |element, delta| element.opacity(delta),
+                                ),
+                        ),
                     ),
-                ),
             )
     }
 }

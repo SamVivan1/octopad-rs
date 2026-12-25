@@ -94,6 +94,27 @@ pub fn save_follow_pad(paths: &CorePaths, follow: bool) -> Result<(), CoreError>
     save_ui_value(paths, "followPad", serde_json::json!(follow))
 }
 
+/// Machine-local monitor auto-switch settings from `ui.json`.
+pub fn load_monitor_auto_switch(paths: &CorePaths) -> crate::snapshot::MonitorAutoSwitch {
+    std::fs::read_to_string(paths.ui_file())
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.get("monitorAutoSwitch").cloned())
+        .and_then(|raw| serde_json::from_value(raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_monitor_auto_switch(
+    paths: &CorePaths,
+    config: &crate::snapshot::MonitorAutoSwitch,
+) -> Result<(), CoreError> {
+    let value = serde_json::to_value(config).map_err(|error| CoreError::Io {
+        path: paths.ui_file(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+    })?;
+    save_ui_value(paths, "monitorAutoSwitch", value)
+}
+
 /// Set one key of `ui.json`, keeping the others.
 fn save_ui_value(paths: &CorePaths, key: &str, value: serde_json::Value) -> Result<(), CoreError> {
     let mut object = std::fs::read_to_string(paths.ui_file())
@@ -345,5 +366,29 @@ mod tests {
         assert!(delete_preset(&paths, "Work Setup"));
         assert!(!delete_preset(&paths, "Work Setup"));
         assert!(list_presets(&paths).is_empty());
+    }
+
+    #[test]
+    fn monitor_auto_switch_round_trips_in_ui_json() {
+        use crate::snapshot::{MonitorAutoSwitch, MonitorAutoTrigger};
+
+        let paths = CorePaths::at(temp_dir("monitor-auto"));
+        assert_eq!(
+            load_monitor_auto_switch(&paths),
+            MonitorAutoSwitch::default()
+        );
+        let config = MonitorAutoSwitch {
+            enabled: true,
+            trigger: MonitorAutoTrigger::OnUsbDisconnect,
+            monitor_id: Some("GBT:GS27FA".into()),
+            target_input: Some(0x0f),
+            target_label: Some("DisplayPort-1".into()),
+        };
+        save_monitor_auto_switch(&paths, &config).expect("save");
+        assert_eq!(load_monitor_auto_switch(&paths), config);
+        assert!(
+            !paths.config_file().exists(),
+            "machine-local setting must not touch config.json"
+        );
     }
 }

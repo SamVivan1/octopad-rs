@@ -30,6 +30,7 @@ const GROUPS: [(&str, &[KindHint]); 5] = [
         "Apps and system",
         &[
             ("launch_app", "Open a program"),
+            ("monitor_input", "Switch monitor input (DDC/CI)"),
             (
                 "system_action",
                 "Lock, screenshot, terminal, mute microphone",
@@ -69,6 +70,7 @@ pub(crate) fn kind_icon(kind: &str) -> IconName {
         "bash_script" => IconName::SquareTerminal,
         "media" => IconName::Music,
         "audio_output" => IconName::Volume2,
+        "monitor_input" => IconName::Monitor,
         "home_assistant" => IconName::House,
         "ha_webhook" => IconName::Webhook,
         "delay" => IconName::Timer,

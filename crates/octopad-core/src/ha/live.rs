@@ -94,6 +94,15 @@ mod tests {
         fn outputs(&mut self) -> Vec<crate::actions::AudioOutput> {
             Vec::new()
         }
+        fn monitors(&mut self) -> Vec<crate::actions::MonitorInfo> {
+            Vec::new()
+        }
+        fn monitor_input(&mut self, _: Option<&str>) -> Option<u8> {
+            None
+        }
+        fn set_monitor_input(&mut self, _: Option<&str>, _: u8) -> ActionResult {
+            ActionResult::fail("-")
+        }
         fn script(&mut self, _: &str) -> ActionResult {
             ActionResult::fail("-")
         }
