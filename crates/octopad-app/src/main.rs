@@ -1,4 +1,4 @@
-//! OctoPad for Windows, the Rust rewrite.
+//! OctoPad desktop application.
 //!
 //! The binary is deliberately thin: it starts the core and opens one GPUI
 //! window. Everything a user can see comes from [`octopad_core::Snapshot`], and

@@ -1,12 +1,24 @@
-# Releasing OctoPad (Rust rewrite)
+# Releasing OctoPad
 
-There is nothing to do by hand. `.github/workflows/ci.yml` runs on every push
-to `main`:
+CI checks and releases are split into two workflows, matching `octopad-firmware`:
 
-| Push | What happens |
-|------|--------------|
-| pull request, or docs-only (`docs/**`, `*.md`, `tools/**`) | fmt, clippy, tests only |
-| anything else | the checks, then a release `v<major>.<minor>.<commit count>` |
+| Trigger | Workflow | What happens |
+|---------|----------|--------------|
+| Push to `main` (non-docs) or pull request | `.github/workflows/ci.yml` | `set_version.py --check`, `fmt`, `clippy`, `test` |
+| Push tag `vX.Y.Z` (or `workflow_dispatch`) | `.github/workflows/release.yml` | verifies tag matches `Cargo.toml`, checks, builds Windows + Linux, signs `latest.json`, publishes release |
+
+OctoPad uses strict **Semantic Versioning 2.0** (`X.Y.Z`). `[workspace.package] version`
+in `Cargo.toml` is the single source of truth; CI never rewrites versions behind your back.
+
+## Cutting a release
+
+```sh
+python3 scripts/set_version.py X.Y.Z   # updates Cargo.toml and Cargo.lock
+git add Cargo.toml Cargo.lock
+git commit -m "chore: release vX.Y.Z"
+git tag vX.Y.Z
+git push origin main vX.Y.Z
+```
 
 A release holds:
 
@@ -15,15 +27,11 @@ A release holds:
 - `octopad-<version>-linux-x86_64.tar.gz`: other Linux (`install.sh` inside).
 - `SHA256SUMS.txt`, `latest.json`, `latest.json.sig`.
 
-`<major>.<minor>` is `version` in the workspace `Cargo.toml` (change it for a
-bigger release); the patch number is the commit count, so versions only grow.
-The version is stamped in CI and not committed back.
-
 ## How users get it
 
 Download from the Releases page and install. A copy that is already
 installed checks `…/octopad-rs/releases/latest/download/latest.json` once a day
-(and from Updates → Check), shows the update toast and installs it. On
+(and from Settings → Updates → Check), shows the update toast and installs it. On
 Debian and Ubuntu that is `pkexec apt-get install` on the verified `.deb`, so the
 system asks for the password, and the app starts again after it quits. The Linux
 archive stays a manual download: a copy installed from it shows the new version
@@ -36,11 +44,12 @@ they need one manual `sudo apt install ./octopad_…deb`.
 
 | Feed | Repository | Carries | Signed with |
 |------|------------|---------|-------------|
-| `…/octopad/releases/latest/download/latest.json` | Python app | pad firmware (and the Python installers) | `app-2026` |
+| `…/octopad/releases/latest/download/latest.json` | Python app | legacy pad firmware (and the Python installers) | `app-2026` |
 | `…/octopad-rs/releases/latest/download/latest.json` | this one | the Rust app (`rust-windows`, `rust-linux`) | `rust-app-2026` |
 
-The app takes firmware from the first and app updates only from the second. An
-empty or unreachable Rust feed means "no app update", never an error.
+Asset keys `rust-windows` and `rust-linux` are kept so existing installed copies
+always receive updates seamlessly. An empty or unreachable Rust feed means "no
+app update", never an error.
 
 ## One-time setup
 
@@ -53,8 +62,6 @@ empty or unreachable Rust feed means "no app update", never an error.
    ```sh
    gh secret set RUST_APP_SIGNING_KEY --repo SamVivan1/octopad-rs < rust-app-2026.key.pem
    ```
-3. Optional: protect `main` so only reviewed code is released, since every push
-   to it publishes.
 
 ## Verify a published release
 
@@ -65,7 +72,8 @@ python3 packaging/release/release_manifest.py --verify /tmp/release
 
 ## If something is wrong
 
-Never edit a published release; push a fix, which becomes the next version.
+Never edit a published release; bump the patch version (`scripts/set_version.py`),
+commit, tag, and push the next release.
 
 ## Rotating the key
 

@@ -6,7 +6,10 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// Where the package puts the app. A copy anywhere else came from the archive.
-const PACKAGED: &str = "/usr/bin/octopad-app";
+const PACKAGED: &str = "/usr/bin/octopad";
+/// Earlier releases installed the binary as `octopad-app`. Keep recognizing it
+/// so in-place upgrades from 0.1.x work smoothly.
+const LEGACY_PACKAGED: &str = "/usr/bin/octopad-app";
 
 pub fn install(deb: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("could not find this app: {e}"))?;
@@ -30,7 +33,9 @@ pub fn install(deb: &Path) -> Result<(), String> {
 
 /// The running file, also after dpkg replaced it: Linux then adds " (deleted)".
 fn is_packaged(exe: &Path) -> bool {
-    exe.to_string_lossy().trim_end_matches(" (deleted)") == PACKAGED
+    let path = exe.to_string_lossy();
+    let trimmed = path.trim_end_matches(" (deleted)");
+    trimmed == PACKAGED || trimmed == LEGACY_PACKAGED
 }
 
 /// What `pkexec` runs. The full path, because pkexec would search the user's
@@ -92,9 +97,12 @@ mod tests {
 
     #[test]
     fn only_the_packaged_copy_is_updated() {
-        assert!(is_packaged(Path::new("/usr/bin/octopad-app")));
+        assert!(is_packaged(Path::new("/usr/bin/octopad")));
         // Linux names a running file this way once dpkg has replaced it.
+        assert!(is_packaged(Path::new("/usr/bin/octopad (deleted)")));
+        assert!(is_packaged(Path::new("/usr/bin/octopad-app")));
         assert!(is_packaged(Path::new("/usr/bin/octopad-app (deleted)")));
+        assert!(!is_packaged(Path::new("/home/u/.local/bin/octopad")));
         assert!(!is_packaged(Path::new("/home/u/.local/bin/octopad-app")));
     }
 

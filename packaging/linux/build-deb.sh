@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build dist/octopad_<version>_<arch>.deb from target/release/octopad-app.
+# Build dist/octopad_<version>_<arch>.deb from target/release/octopad.
 # Needs dpkg-deb (Debian, Ubuntu, WSL). Run after `cargo build --release -p octopad-app`.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -8,13 +8,16 @@ cd "$root"
 version="$(cargo metadata --no-deps --format-version 1 \
   | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="octopad-app"))')"
 arch="$(dpkg --print-architecture)"
-bin="${CARGO_TARGET_DIR:-$root/target}/release/octopad-app"
+bin="${CARGO_TARGET_DIR:-$root/target}/release/octopad"
 [ -x "$bin" ] || { echo "build the release binary first: $bin" >&2; exit 1; }
 
 stage="$(mktemp -d)/octopad_${version}_${arch}"
-install -D -m 0755 "$bin" "$stage/usr/bin/octopad-app"
+install -D -m 0755 "$bin" "$stage/usr/bin/octopad"
+# Compatibility symlink for 0.1.x installs and existing shortcuts.
+ln -s octopad "$stage/usr/bin/octopad-app"
 install -D -m 0644 packaging/linux/octopad.desktop "$stage/usr/share/applications/octopad.desktop"
 install -D -m 0644 packaging/linux/octopad.svg "$stage/usr/share/icons/hicolor/scalable/apps/octopad.svg"
+install -D -m 0644 crates/octopad-app/assets/octopad-128.png "$stage/usr/share/icons/hicolor/128x128/apps/octopad.png"
 # The pad is an Espressif USB device: let the logged-in user open it without
 # joining the dialout group.
 install -d "$stage/usr/lib/udev/rules.d"

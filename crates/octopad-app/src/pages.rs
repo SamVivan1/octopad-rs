@@ -1559,7 +1559,7 @@ impl OctoPadApp {
             )
             .child(muted_text(
                 &p,
-                "Press Ctrl+/ in the window, use the tray menu, or bind `octopad-app --cheat-sheet` as an OS global shortcut.",
+                "Press Ctrl+/ in the window, use the tray menu, or bind `octopad --cheat-sheet` as an OS global shortcut.",
             ));
         if self.hud.using_xwayland_popup() {
             hud_card = hud_card.child(muted_text(

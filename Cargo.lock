@@ -5379,7 +5379,7 @@ dependencies = [
 
 [[package]]
 name = "octopad-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "gpui-kit",
  "gtk",
@@ -5396,7 +5396,7 @@ dependencies = [
 
 [[package]]
 name = "octopad-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "btleplug",

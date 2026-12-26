@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "octopad-app"
+name = "octopad"
 path = "src/main.rs"
 
 [dependencies]

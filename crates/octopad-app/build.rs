@@ -11,7 +11,7 @@ fn embed_icon() {
     resource.set_icon("assets/octopad.ico");
     resource.set("ProductName", "OctoPad");
     resource.set("FileDescription", "OctoPad");
-    resource.set("OriginalFilename", "octopad-app.exe");
+    resource.set("OriginalFilename", "octopad.exe");
     if let Err(error) = resource.compile() {
         // A missing resource compiler must not stop a build: the app only
         // loses its icon.

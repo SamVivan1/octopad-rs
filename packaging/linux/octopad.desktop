@@ -2,7 +2,7 @@
 Type=Application
 Name=OctoPad
 Comment=Configure and run the OctoPad macropad
-Exec=octopad-app
+Exec=octopad
 Icon=octopad
 Terminal=false
 Categories=Utility;

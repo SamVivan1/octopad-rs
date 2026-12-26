@@ -1,48 +1,97 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
-  <!-- Ikon aplikasi: chassis hitam + keycap putih (sesuai device asli) -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#252936"/>
+      <stop offset="100%" stop-color="#0d0e14"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24"/>
+      <stop offset="35%" stop-color="#ffffff" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="deck" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#090a0e"/>
+      <stop offset="100%" stop-color="#141720"/>
+    </linearGradient>
+    <linearGradient id="capLight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f7f4ef"/>
+      <stop offset="100%" stop-color="#dfd9ce"/>
+    </linearGradient>
+    <radialGradient id="ledGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#4ade80" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#4ade80" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
 
-  <!-- Outer Rounded Chassis -->
-  <rect x="36" y="56" width="440" height="400" rx="48" fill="#0d0d12" stroke="#000000" stroke-width="6"/>
-  <rect x="44" y="64" width="424" height="384" rx="40" fill="none" stroke="#2b2b33" stroke-width="2"/>
+  <!-- Outer squircle chassis -->
+  <rect x="28" y="28" width="456" height="456" rx="108" fill="url(#bg)"/>
+  <rect x="29.5" y="29.5" width="453" height="453" rx="106.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
 
-  <!-- Status Glow Bar on Top -->
-  <rect x="76" y="90" width="360" height="12" rx="6" fill="#3f3f46"/>
+  <!-- Subtle top LED status bar -->
+  <rect x="218" y="88" width="76" height="10" rx="5" fill="#1c202a"/>
+  <circle cx="256" cy="93" r="15" fill="url(#ledGlow)"/>
+  <rect x="234" y="89.5" width="44" height="7" rx="3.5" fill="#4ade80"/>
 
-  <!-- Row 1 Keys -->
-  <!-- Key 1 (Mode Switch) -->
-  <rect x="76" y="130" width="76" height="110" rx="16" fill="#0d0d12" stroke="#7a7a88" stroke-width="3"/>
-  <rect x="86" y="140" width="56" height="80" rx="10" fill="#f5f5f7" stroke="#d0d0d8" stroke-width="2"/>
-  <circle cx="114" cy="180" r="11" fill="#3f3f46"/>
+  <!-- Recessed switch deck -->
+  <rect x="62" y="130" width="388" height="268" rx="34" fill="url(#deck)" stroke="#262a38" stroke-width="2"/>
 
-  <!-- Key 2 -->
-  <rect x="170" y="130" width="76" height="110" rx="16" fill="#0d0d12" stroke="#383840" stroke-width="3"/>
-  <rect x="180" y="140" width="56" height="80" rx="10" fill="#f5f5f7" stroke="#d0d0d8" stroke-width="2"/>
+  <!-- Keycap geometry: 4 cols x 2 rows (balanced hardware proportions)
+       col width: 78, gap: 15 (4*78 + 3*15 = 312 + 45 = 357 -> start x = 77.5)
+       row height: 108, gap: 20 (2*108 + 20 = 236 -> start y = 146) -->
 
-  <!-- Key 3 (Active) -->
-  <rect x="264" y="130" width="76" height="110" rx="16" fill="#0d0d12" stroke="#7a7a88" stroke-width="3"/>
-  <rect x="274" y="140" width="56" height="80" rx="10" fill="#f5f5f7" stroke="#d0d0d8" stroke-width="2"/>
+  <!-- Row 1, B1 -->
+  <g>
+    <rect x="77.5" y="146" width="78" height="108" rx="18" fill="#a8a093"/>
+    <rect x="77.5" y="146" width="78" height="96" rx="16" fill="url(#capLight)"/>
+    <rect x="84.5" y="152" width="64" height="76" rx="11" fill="#ffffff" opacity="0.48"/>
+  </g>
 
-  <!-- Key 4 -->
-  <rect x="358" y="130" width="76" height="110" rx="16" fill="#0d0d12" stroke="#383840" stroke-width="3"/>
-  <rect x="368" y="140" width="56" height="80" rx="10" fill="#f5f5f7" stroke="#d0d0d8" stroke-width="2"/>
+  <!-- Row 1, B2 -->
+  <g>
+    <rect x="170.5" y="146" width="78" height="108" rx="18" fill="#a8a093"/>
+    <rect x="170.5" y="146" width="78" height="96" rx="16" fill="url(#capLight)"/>
+    <rect x="177.5" y="152" width="64" height="76" rx="11" fill="#ffffff" opacity="0.48"/>
+  </g>
 
-  <!-- Row 2 Keys -->
-  <!-- Key 5 -->
-  <rect x="76" y="270" width="76" height="110" rx="16" fill="#0d0d12" stroke="#383840" stroke-width="3"/>
-  <rect x="86" y="280" width="56" height="80" rx="10" fill="#f5f5f7" stroke="#d0d0d8" stroke-width="2"/>
+  <!-- Row 1, B3 -->
+  <g>
+    <rect x="263.5" y="146" width="78" height="108" rx="18" fill="#a8a093"/>
+    <rect x="263.5" y="146" width="78" height="96" rx="16" fill="url(#capLight)"/>
+    <rect x="270.5" y="152" width="64" height="76" rx="11" fill="#ffffff" opacity="0.48"/>
+  </g>
 
-  <!-- Key 6 -->
-  <rect x="170" y="270" width="76" height="110" rx="16" fill="#0d0d12" stroke="#383840" stroke-width="3"/>
-  <rect x="180" y="280" width="56" height="80" rx="10" fill="#f5f5f7" stroke="#d0d0d8" stroke-width="2"/>
+  <!-- Row 1, B4 -->
+  <g>
+    <rect x="356.5" y="146" width="78" height="108" rx="18" fill="#a8a093"/>
+    <rect x="356.5" y="146" width="78" height="96" rx="16" fill="url(#capLight)"/>
+    <rect x="363.5" y="152" width="64" height="76" rx="11" fill="#ffffff" opacity="0.48"/>
+  </g>
 
-  <!-- Key 7 -->
-  <rect x="264" y="270" width="76" height="110" rx="16" fill="#0d0d12" stroke="#383840" stroke-width="3"/>
-  <rect x="274" y="280" width="56" height="80" rx="10" fill="#f5f5f7" stroke="#d0d0d8" stroke-width="2"/>
+  <!-- Row 2, B5 -->
+  <g>
+    <rect x="77.5" y="274" width="78" height="108" rx="18" fill="#a8a093"/>
+    <rect x="77.5" y="274" width="78" height="96" rx="16" fill="url(#capLight)"/>
+    <rect x="84.5" y="280" width="64" height="76" rx="11" fill="#ffffff" opacity="0.48"/>
+  </g>
 
-  <!-- Key 8 -->
-  <rect x="358" y="270" width="76" height="110" rx="16" fill="#0d0d12" stroke="#383840" stroke-width="3"/>
-  <rect x="368" y="280" width="56" height="80" rx="10" fill="#f5f5f7" stroke="#d0d0d8" stroke-width="2"/>
+  <!-- Row 2, B6 -->
+  <g>
+    <rect x="170.5" y="274" width="78" height="108" rx="18" fill="#a8a093"/>
+    <rect x="170.5" y="274" width="78" height="96" rx="16" fill="url(#capLight)"/>
+    <rect x="177.5" y="280" width="64" height="76" rx="11" fill="#ffffff" opacity="0.48"/>
+  </g>
 
-  <!-- Bottom Brand Text -->
-  <text x="256" y="420" font-family="monospace" font-size="16" font-weight="bold" fill="#6b6b76" text-anchor="middle" letter-spacing="4">SAMVIVAN PAD</text>
+  <!-- Row 2, B7 -->
+  <g>
+    <rect x="263.5" y="274" width="78" height="108" rx="18" fill="#a8a093"/>
+    <rect x="263.5" y="274" width="78" height="96" rx="16" fill="url(#capLight)"/>
+    <rect x="270.5" y="280" width="64" height="76" rx="11" fill="#ffffff" opacity="0.48"/>
+  </g>
+
+  <!-- Row 2, B8 -->
+  <g>
+    <rect x="356.5" y="274" width="78" height="108" rx="18" fill="#a8a093"/>
+    <rect x="356.5" y="274" width="78" height="96" rx="16" fill="url(#capLight)"/>
+    <rect x="363.5" y="280" width="64" height="76" rx="11" fill="#ffffff" opacity="0.48"/>
+  </g>
 </svg>
