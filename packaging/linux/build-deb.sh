@@ -42,6 +42,8 @@ cat > "$stage/DEBIAN/postinst" <<'POST'
 set -e
 udevadm control --reload-rules 2>/dev/null || true
 udevadm trigger --subsystem-match=tty 2>/dev/null || true
+gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
+update-desktop-database /usr/share/applications 2>/dev/null || true
 POST
 chmod 0755 "$stage/DEBIAN/postinst"
 

@@ -16,5 +16,6 @@ autostart="$HOME/.config/autostart"
 mkdir -p "$autostart"
 sed -e "s|^Exec=.*|Exec=$bin/octopad-app --hidden|" "$here/octopad.desktop" > "$autostart/octopad.desktop"
 update-desktop-database "$apps" 2>/dev/null || true
+gtk-update-icon-cache -q -t -f "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 echo "Installed to $bin/octopad-app"
 echo "Settings are shared with the Python app in ~/.config/octopad"

@@ -130,12 +130,11 @@ pub fn save_hud_settings(
     paths: &CorePaths,
     settings: &crate::snapshot::HudSettings,
 ) -> Result<(), CoreError> {
-    let value = serde_json::to_value(settings.clone().normalized()).map_err(|error| {
-        CoreError::Io {
+    let value =
+        serde_json::to_value(settings.clone().normalized()).map_err(|error| CoreError::Io {
             path: paths.ui_file(),
             source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
-        }
-    })?;
+        })?;
     save_ui_value(paths, "hud", value)
 }
 

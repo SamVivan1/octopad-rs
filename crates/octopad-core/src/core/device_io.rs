@@ -105,7 +105,12 @@ impl AppState {
             events.extend(self.on_press(link, press, pad_typed));
         } else if let Some(mode) = crate::protocol::parse_mode_line(&line) {
             if self.note_pad_mode(mode) {
-                events.push(Event::hud(HudKind::Layer, "Layer", mode.label(), Some(mode)));
+                events.push(Event::hud(
+                    HudKind::Layer,
+                    "Layer",
+                    mode.label(),
+                    Some(mode),
+                ));
             }
         } else if upper.starts_with("HELLO:") {
             match crate::protocol::parse_hello(&line) {
@@ -125,7 +130,12 @@ impl AppState {
             if let Some(mode) = info.mode
                 && self.note_pad_mode(mode)
             {
-                events.push(Event::hud(HudKind::Layer, "Layer", mode.label(), Some(mode)));
+                events.push(Event::hud(
+                    HudKind::Layer,
+                    "Layer",
+                    mode.label(),
+                    Some(mode),
+                ));
             }
             self.device.active_host = info.host.or(self.device.active_host);
             self.device.protocol_version = info.proto.or(self.device.protocol_version);

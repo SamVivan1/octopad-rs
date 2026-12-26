@@ -238,12 +238,7 @@ pub(crate) fn cheat_sheet_tile(button: &Button, index: usize) -> CheatTile {
         };
     }
 
-    let first_of = |trigger: Trigger| {
-        button
-            .actions(trigger)
-            .into_iter()
-            .find(|a| !a.is_none())
-    };
+    let first_of = |trigger: Trigger| button.actions(trigger).into_iter().find(|a| !a.is_none());
     let single = first_of(Trigger::Single);
     let double = first_of(Trigger::Double);
     let hold = first_of(Trigger::Hold);
@@ -330,7 +325,10 @@ impl OsdPayload {
 /// Merge a rapid incoming OSD event into the currently visible/pending pill:
 /// identical consecutive events increment `repeat`, while different ones
 /// replace immediately with `repeat = 1`.
-pub(crate) fn merge_rapid_osd(current: Option<&OsdPayload>, mut incoming: OsdPayload) -> OsdPayload {
+pub(crate) fn merge_rapid_osd(
+    current: Option<&OsdPayload>,
+    mut incoming: OsdPayload,
+) -> OsdPayload {
     incoming.repeat = match current {
         Some(prev) if prev.same_event(&incoming) => prev.repeat.max(1).saturating_add(1),
         _ => 1,
@@ -773,9 +771,10 @@ impl Render for CheatSheetView {
                     }),
             )
             .child(v_flex().gap_1p5().children((0..2).map(|row| {
-                h_flex().w_full().gap_1p5().children((0..4).map(|col| {
-                    self.key_tile(&c, row * 4 + col).into_any_element()
-                }))
+                h_flex()
+                    .w_full()
+                    .gap_1p5()
+                    .children((0..4).map(|col| self.key_tile(&c, row * 4 + col).into_any_element()))
             })));
 
         let animated = if exiting {
@@ -983,7 +982,11 @@ impl HudManager {
         cx: &mut Context<T>,
         get_hud: impl Fn(&mut T) -> &mut HudManager + Copy + 'static,
     ) {
-        if self.pending_cheat.as_ref().is_some_and(|(_, _, pinned, _)| !*pinned) {
+        if self
+            .pending_cheat
+            .as_ref()
+            .is_some_and(|(_, _, pinned, _)| !*pinned)
+        {
             self.pending_cheat = None;
         }
         #[cfg(target_os = "linux")]
@@ -1224,9 +1227,7 @@ impl HudManager {
         cx: &mut Context<T>,
         get_hud: impl Fn(&mut T) -> &mut HudManager + Copy + 'static,
     ) {
-        let mode_index = mode
-            .map(|m| m.index() as u8)
-            .unwrap_or(snapshot.mode_index);
+        let mode_index = mode.map(|m| m.index() as u8).unwrap_or(snapshot.mode_index);
         let duration = Duration::from_millis(settings.cheat_sheet_duration_ms.into());
         let dark = cx.theme().is_dark();
         self.dismiss_osd(cx, get_hud);
@@ -1412,7 +1413,15 @@ impl HudManager {
                             .detach();
                         }
                         #[cfg(not(target_os = "linux"))]
-                        let _ = (cx, final_snap, final_mode_idx, final_pinned, final_settings, dark);
+                        let _ = (
+                            cx,
+                            final_snap,
+                            final_mode_idx,
+                            final_pinned,
+                            final_settings,
+                            dark,
+                            on_close,
+                        );
                     });
                 }
                 _ => {

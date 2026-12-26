@@ -267,7 +267,13 @@ fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
 }
 
 /// Draw crisp Lucide-style vector icon on a 24x24 logical grid.
-fn draw_icon(cr: &cairo::Context, icon: HudIcon, size: f64, color: (f64, f64, f64, f64), dark: bool) {
+fn draw_icon(
+    cr: &cairo::Context,
+    icon: HudIcon,
+    size: f64,
+    color: (f64, f64, f64, f64),
+    dark: bool,
+) {
     let s = size / 24.0;
     let _ = cr.save();
     cr.scale(s, s);
@@ -701,7 +707,8 @@ impl PopupAnim {
                     / (ENTER_MS as f32 / 1000.0))
                     .clamp(0.0, 1.0);
                 let e = ease_out_quart(t);
-                let dy = (self.slide_sign as f64 * ENTER_SLIDE_PX * (1.0 - e as f64)).round() as i32;
+                let dy =
+                    (self.slide_sign as f64 * ENTER_SLIDE_PX * (1.0 - e as f64)).round() as i32;
                 win.set_opacity(e as f64);
                 win.move_(self.base_pos.0, self.base_pos.1 + dy);
                 if t >= 1.0 {
@@ -715,9 +722,8 @@ impl PopupAnim {
                     let t = (now.duration_since(pulse_at).as_secs_f32()
                         / (PULSE_MS as f32 / 1000.0))
                         .clamp(0.0, 1.0);
-                    let nudge =
-                        -(self.slide_sign as f64 * PULSE_NUDGE_PX * (PI * t as f64).sin()).round()
-                            as i32;
+                    let nudge = -(self.slide_sign as f64 * PULSE_NUDGE_PX * (PI * t as f64).sin())
+                        .round() as i32;
                     win.move_(self.base_pos.0, self.base_pos.1 + nudge);
                     if t >= 1.0 {
                         win.move_(self.base_pos.0, self.base_pos.1);
@@ -838,7 +844,12 @@ impl GtkHud {
         } else {
             ink_rgba(dark)
         };
-        card.pack_start(&icon_widget(merged.icon, 18, icon_color, dark), false, false, 0);
+        card.pack_start(
+            &icon_widget(merged.icon, 18, icon_color, dark),
+            false,
+            false,
+            0,
+        );
 
         let detail = gtk::Label::new(Some(&merged.detail));
         detail.style_context().add_class("octopad-osd-detail");
@@ -955,9 +966,7 @@ impl GtkHud {
         }
         if let Some(host) = snapshot.device.active_host {
             let host_lbl = gtk::Label::new(Some(&format!("Host {host}")));
-            host_lbl
-                .style_context()
-                .add_class("octopad-cheat-host");
+            host_lbl.style_context().add_class("octopad-cheat-host");
             header.pack_end(&host_lbl, false, false, 4);
         }
         panel.pack_start(&header, false, false, 0);
@@ -993,7 +1002,12 @@ impl GtkHud {
 
             let top = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             if let Some(icon) = tile_data.icon {
-                top.pack_start(&icon_widget(icon, 15, ink_rgba(dark), dark), false, false, 0);
+                top.pack_start(
+                    &icon_widget(icon, 15, ink_rgba(dark), dark),
+                    false,
+                    false,
+                    0,
+                );
             }
             let gap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             gap.set_hexpand(true);
@@ -1049,8 +1063,10 @@ impl GtkHud {
     }
 
     pub(crate) fn is_cheat_visible(&self) -> bool {
-        !matches!(self.cheat_anim.phase, AnimPhase::Hidden | AnimPhase::Exiting)
-            && self.cheat_win.as_ref().is_some_and(|w| w.is_visible())
+        !matches!(
+            self.cheat_anim.phase,
+            AnimPhase::Hidden | AnimPhase::Exiting
+        ) && self.cheat_win.as_ref().is_some_and(|w| w.is_visible())
     }
 
     pub(crate) fn toggle_cheat_sheet(

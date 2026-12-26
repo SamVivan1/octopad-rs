@@ -1408,80 +1408,84 @@ impl OctoPadApp {
             }
         };
 
-        let pos_chips = h_flex().gap_1().flex_wrap().children(HudPosition::ALL.map(|pos| {
-            let active = hud.position == pos;
-            let mut next = hud.clone();
-            next.position = pos;
-            let chip = Button::new(format!("hud-pos-{}", pos.as_str()))
-                .xsmall()
-                .label(pos.label())
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.send(Command::SetHudSettings {
-                        settings: next.clone(),
-                    });
-                    cx.notify();
-                }));
-            if active {
-                chip.primary().into_any_element()
-            } else {
-                chip.outline().into_any_element()
-            }
-        }));
+        let pos_chips = h_flex()
+            .gap_1()
+            .flex_wrap()
+            .children(HudPosition::ALL.map(|pos| {
+                let active = hud.position == pos;
+                let mut next = hud.clone();
+                next.position = pos;
+                let chip = Button::new(format!("hud-pos-{}", pos.as_str()))
+                    .xsmall()
+                    .label(pos.label())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.send(Command::SetHudSettings {
+                            settings: next.clone(),
+                        });
+                        cx.notify();
+                    }));
+                if active {
+                    chip.primary().into_any_element()
+                } else {
+                    chip.outline().into_any_element()
+                }
+            }));
 
-        let duration_stepper = |id: &'static str,
-                                label: &'static str,
-                                value_ms: u32,
-                                step: i32,
-                                min_ms: u32,
-                                max_ms: u32,
-                                apply: fn(&mut octopad_core::HudSettings, u32)| {
-            let mut dec_cfg = hud.clone();
-            apply(
-                &mut dec_cfg,
-                (value_ms as i32 - step).clamp(min_ms as i32, max_ms as i32) as u32,
-            );
-            let mut inc_cfg = hud.clone();
-            apply(
-                &mut inc_cfg,
-                (value_ms as i32 + step).clamp(min_ms as i32, max_ms as i32) as u32,
-            );
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(muted_text(&p, label))
-                .child(div().flex_1())
-                .child(
-                    Button::new(format!("{id}-dec"))
-                        .xsmall()
-                        .outline()
-                        .label("−")
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.send(Command::SetHudSettings {
-                                settings: dec_cfg.clone(),
-                            });
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .w(px(52.))
-                        .text_xs()
-                        .text_center()
-                        .child(format!("{:.1} s", value_ms as f32 / 1000.0)),
-                )
-                .child(
-                    Button::new(format!("{id}-inc"))
-                        .xsmall()
-                        .outline()
-                        .label("+")
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.send(Command::SetHudSettings {
-                                settings: inc_cfg.clone(),
-                            });
-                            cx.notify();
-                        })),
-                )
-        };
+        let duration_stepper =
+            |id: &'static str,
+             label: &'static str,
+             value_ms: u32,
+             step: i32,
+             min_ms: u32,
+             max_ms: u32,
+             apply: fn(&mut octopad_core::HudSettings, u32)| {
+                let mut dec_cfg = hud.clone();
+                apply(
+                    &mut dec_cfg,
+                    (value_ms as i32 - step).clamp(min_ms as i32, max_ms as i32) as u32,
+                );
+                let mut inc_cfg = hud.clone();
+                apply(
+                    &mut inc_cfg,
+                    (value_ms as i32 + step).clamp(min_ms as i32, max_ms as i32) as u32,
+                );
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(muted_text(&p, label))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new(format!("{id}-dec"))
+                            .xsmall()
+                            .outline()
+                            .label("−")
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.send(Command::SetHudSettings {
+                                    settings: dec_cfg.clone(),
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .w(px(52.))
+                            .text_xs()
+                            .text_center()
+                            .child(format!("{:.1} s", value_ms as f32 / 1000.0)),
+                    )
+                    .child(
+                        Button::new(format!("{id}-inc"))
+                            .xsmall()
+                            .outline()
+                            .label("+")
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.send(Command::SetHudSettings {
+                                    settings: inc_cfg.clone(),
+                                });
+                                cx.notify();
+                            })),
+                    )
+            };
 
         let mut hud_card = card(&p)
             .child(div().text_sm().child("On-screen HUD"))

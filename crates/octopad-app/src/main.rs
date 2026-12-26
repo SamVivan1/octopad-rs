@@ -33,6 +33,9 @@ fn window_options(bounds: WindowBounds) -> WindowOptions {
         // draws the rounded frame and shadow; Windows ignores it and keeps native
         // DWM rounding and Snap Layouts.
         window_decorations: Some(WindowDecorations::Client),
+        // Match `octopad.desktop` so Wayland (`xdg_toplevel.set_app_id`) and X11
+        // (`WM_CLASS`) resolve the application icon in the dock and overview.
+        app_id: Some("octopad".into()),
         window_bounds: Some(bounds),
         window_min_size: Some(size(px(940.), px(620.))),
         ..TitleBar::window_options()

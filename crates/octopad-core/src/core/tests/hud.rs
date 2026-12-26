@@ -91,11 +91,9 @@ fn applying_builtin_and_user_presets_emits_preset_hud_events() {
     let builtin = state.apply(Command::ApplyBuiltInPreset {
         id: "media_streaming".into(),
     });
-    assert!(
-        huds(&builtin)
-            .iter()
-            .any(|e| matches!(e, Event::Hud { kind: HudKind::Preset, title, .. } if title == "Preset"))
-    );
+    assert!(huds(&builtin).iter().any(
+        |e| matches!(e, Event::Hud { kind: HudKind::Preset, title, .. } if title == "Preset")
+    ));
 
     let saved = state.apply(Command::SavePreset {
         name: "Work".into(),

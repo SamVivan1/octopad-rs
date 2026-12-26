@@ -781,8 +781,10 @@ impl OctoPadApp {
     }
 
     fn main_window_active(&self, cx: &mut App) -> bool {
-        self.window
-            .is_some_and(|w| w.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false))
+        self.window.is_some_and(|w| {
+            w.update(cx, |_, window, _| window.is_window_active())
+                .unwrap_or(false)
+        })
     }
 
     /// Every time the window opens, say that an update waits.
@@ -927,14 +929,9 @@ impl OctoPadApp {
                         if kind == HudKind::Layer && settings.cheat_sheet_on_layer_switch {
                             let snapshot = self.snapshot.clone();
                             let mut hud = std::mem::take(&mut self.hud);
-                            hud.show_cheat_sheet(
-                                snapshot,
-                                mode,
-                                false,
-                                &settings,
-                                cx,
-                                |app| &mut app.hud,
-                            );
+                            hud.show_cheat_sheet(snapshot, mode, false, &settings, cx, |app| {
+                                &mut app.hud
+                            });
                             self.hud = hud;
                         } else if settings.osd_enabled {
                             let main_active = self.main_window_active(cx);

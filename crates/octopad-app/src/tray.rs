@@ -302,10 +302,7 @@ mod tests {
     #[test]
     fn menu_ids_map_to_the_commands_the_window_would_send() {
         assert_eq!(action_for("show"), Some(TrayAction::Show));
-        assert_eq!(
-            action_for("cheatsheet"),
-            Some(TrayAction::ToggleCheatSheet)
-        );
+        assert_eq!(action_for("cheatsheet"), Some(TrayAction::ToggleCheatSheet));
         assert_eq!(action_for("quit"), Some(TrayAction::Quit));
         assert_eq!(action_for("save"), Some(TrayAction::Send(Command::Save)));
         assert_eq!(

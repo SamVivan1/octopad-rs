@@ -6,4 +6,4 @@ Exec=octopad-app
 Icon=octopad
 Terminal=false
 Categories=Utility;
-StartupWMClass=octopad-app
+StartupWMClass=octopad

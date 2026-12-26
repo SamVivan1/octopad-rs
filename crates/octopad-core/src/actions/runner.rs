@@ -89,25 +89,27 @@ fn run(
         let active_actions: Vec<&Action> = job.actions.iter().filter(|a| !a.is_none()).collect();
         let mut step_idx = 0usize;
         executor.run_sequence(&job.actions, &mut |step| {
-            let action_hint = active_actions.get(step_idx).map(|action| match step.kind.as_str() {
-                "system_action" => {
-                    let preset = action.str_field("presetId");
-                    if preset.is_empty() {
-                        step.kind.clone()
-                    } else {
-                        preset.to_string()
+            let action_hint = active_actions
+                .get(step_idx)
+                .map(|action| match step.kind.as_str() {
+                    "system_action" => {
+                        let preset = action.str_field("presetId");
+                        if preset.is_empty() {
+                            step.kind.clone()
+                        } else {
+                            preset.to_string()
+                        }
                     }
-                }
-                "media" => {
-                    let key = action.str_field("mediaKey");
-                    if key.is_empty() {
-                        step.kind.clone()
-                    } else {
-                        format!("media:{key}")
+                    "media" => {
+                        let key = action.str_field("mediaKey");
+                        if key.is_empty() {
+                            step.kind.clone()
+                        } else {
+                            format!("media:{key}")
+                        }
                     }
-                }
-                _ => step.kind.clone(),
-            });
+                    _ => step.kind.clone(),
+                });
             step_idx += 1;
 
             report(Event::console(
