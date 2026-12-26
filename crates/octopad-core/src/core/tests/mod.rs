@@ -6,6 +6,7 @@ mod device;
 mod editing;
 mod hardware;
 mod home_assistant;
+mod hud;
 mod lifecycle;
 mod links;
 mod pad_state;

@@ -9,14 +9,18 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
 use super::{Executor, HomeAssistant, PadControl, SystemActions};
-use crate::config::Action;
-use crate::event::{Direction, Event};
+use crate::config::{Action, ModeId};
+use crate::event::{Direction, Event, HudKind};
 
 /// What one press runs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
     /// "Button 3 / hold", used in the console line of every step.
     pub label: String,
+    /// Short HUD title (e.g. "B3 · Hold"). Falls back to `label` when `None`.
+    pub hud_title: Option<String>,
+    /// Layer associated with the job, when triggered from a pad key.
+    pub mode: Option<ModeId>,
     pub actions: Vec<Action>,
 }
 
@@ -80,7 +84,32 @@ fn run(
             sleep: &sleep,
         };
         let label = job.label.clone();
+        let hud_title = job.hud_title.clone().unwrap_or_else(|| label.clone());
+        let mode = job.mode;
+        let active_actions: Vec<&Action> = job.actions.iter().filter(|a| !a.is_none()).collect();
+        let mut step_idx = 0usize;
         executor.run_sequence(&job.actions, &mut |step| {
+            let action_hint = active_actions.get(step_idx).map(|action| match step.kind.as_str() {
+                "system_action" => {
+                    let preset = action.str_field("presetId");
+                    if preset.is_empty() {
+                        step.kind.clone()
+                    } else {
+                        preset.to_string()
+                    }
+                }
+                "media" => {
+                    let key = action.str_field("mediaKey");
+                    if key.is_empty() {
+                        step.kind.clone()
+                    } else {
+                        format!("media:{key}")
+                    }
+                }
+                _ => step.kind.clone(),
+            });
+            step_idx += 1;
+
             report(Event::console(
                 Direction::Info,
                 format!("[ACTION] {label}: {}", step.result.message),
@@ -90,6 +119,30 @@ fn run(
                     "{label}: {} failed: {}",
                     step.kind, step.result.message
                 )));
+                report(Event::hud_with_action(
+                    HudKind::Error,
+                    hud_title.clone(),
+                    format!("{} failed: {}", step.kind, step.result.message),
+                    mode,
+                    action_hint,
+                ));
+            } else if !matches!(
+                step.kind.as_str(),
+                "mode_toggle" | "delay" | "none" | "host_switch"
+            ) {
+                // Never echo typed text (e.g. passwords) in the on-screen HUD.
+                let detail = if step.kind == "text" {
+                    "Text typed".to_string()
+                } else {
+                    step.result.message.clone()
+                };
+                report(Event::hud_with_action(
+                    HudKind::Action,
+                    hud_title.clone(),
+                    detail,
+                    mode,
+                    action_hint,
+                ));
             }
         });
     }
@@ -144,13 +197,15 @@ mod tests {
         .unwrap();
         assert!(runner.submit(Job {
             label: "Button 2 / hold".into(),
+            hud_title: Some("B2 ━".into()),
+            mode: Some(ModeId::Desktop),
             actions: vec![
                 Action::new("delay").with("seconds", 0),
                 Action::new("host_switch").with("host", 1),
                 Action::new("delay"),
             ],
         }));
-        let events = wait_for(&seen, 3);
+        let events = wait_for(&seen, 4);
         assert_eq!(
             events,
             [
@@ -160,13 +215,121 @@ mod tests {
                     "[ACTION] Button 2 / hold: Pad is not connected"
                 ),
                 Event::failed("Button 2 / hold: host_switch failed: Pad is not connected"),
+                Event::hud_with_action(
+                    HudKind::Error,
+                    "B2 ━",
+                    "host_switch failed: Pad is not connected",
+                    Some(ModeId::Desktop),
+                    Some("host_switch".into()),
+                ),
             ]
         );
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(
             seen.lock().unwrap().len(),
-            3,
+            4,
             "nothing ran after the failure"
+        );
+    }
+
+    #[test]
+    fn hud_events_skip_internal_steps_and_redact_typed_text() {
+        use crate::actions::{ActionResult, AudioOutput, MonitorInfo};
+
+        struct FakeSys;
+        impl SystemActions for FakeSys {
+            fn shortcut(&mut self, _: &[String], _: &str) -> ActionResult {
+                ActionResult::ok("Shortcut sent")
+            }
+            fn text(&mut self, text: &str) -> ActionResult {
+                ActionResult::ok(format!("Typed {text}"))
+            }
+            fn media(&mut self, _: &str) -> ActionResult {
+                ActionResult::ok("Media sent")
+            }
+            fn volume(&mut self, _: f32) -> ActionResult {
+                ActionResult::ok("Volume 50%")
+            }
+            fn toggle_mute(&mut self) -> ActionResult {
+                ActionResult::ok("Speaker muted")
+            }
+            fn toggle_mic(&mut self) -> ActionResult {
+                ActionResult::ok("Microphone muted")
+            }
+            fn lock_screen(&mut self) -> ActionResult {
+                ActionResult::ok("Locked")
+            }
+            fn open_terminal(&mut self) -> ActionResult {
+                ActionResult::ok("Terminal")
+            }
+            fn screenshot(&mut self) -> ActionResult {
+                ActionResult::ok("Screenshot")
+            }
+            fn launch(&mut self, _: &str) -> ActionResult {
+                ActionResult::ok("Launched")
+            }
+            fn switch_output(&mut self, _: &str) -> ActionResult {
+                ActionResult::ok("Switched")
+            }
+            fn outputs(&mut self) -> Vec<AudioOutput> {
+                Vec::new()
+            }
+            fn monitors(&mut self) -> Vec<MonitorInfo> {
+                Vec::new()
+            }
+            fn monitor_input(&mut self, _: Option<&str>) -> Option<u8> {
+                None
+            }
+            fn set_monitor_input(&mut self, _: Option<&str>, _: u8) -> ActionResult {
+                ActionResult::ok("Monitor switched")
+            }
+            fn script(&mut self, _: &str) -> ActionResult {
+                ActionResult::ok("Script started")
+            }
+        }
+
+        let (report, seen) = collect();
+        let runner = ActionRunner::spawn(
+            Box::new(FakeSys),
+            Box::new(NoPad),
+            Box::new(HomeAssistantNotReady),
+            report,
+        )
+        .unwrap();
+        assert!(runner.submit(Job {
+            label: "Button 3 / single".into(),
+            hud_title: Some("B3".into()),
+            mode: Some(ModeId::Desktop),
+            actions: vec![
+                Action::new("delay").with("seconds", 0),
+                Action::new("mode_toggle"),
+                Action::new("text").with("text", "super-secret-password"),
+                Action::new("system_action").with("presetId", "mic_toggle_mute"),
+            ],
+        }));
+        let events = wait_for(&seen, 6);
+        let huds: Vec<Event> = events
+            .into_iter()
+            .filter(|e| matches!(e, Event::Hud { .. }))
+            .collect();
+        assert_eq!(
+            huds,
+            [
+                Event::hud_with_action(
+                    HudKind::Action,
+                    "B3",
+                    "Text typed",
+                    Some(ModeId::Desktop),
+                    Some("text".into()),
+                ),
+                Event::hud_with_action(
+                    HudKind::Action,
+                    "B3",
+                    "Microphone muted",
+                    Some(ModeId::Desktop),
+                    Some("mic_toggle_mute".into()),
+                ),
+            ]
         );
     }
 
@@ -183,6 +346,8 @@ mod tests {
         for label in ["Button 1 / single", "Button 2 / single"] {
             runner.submit(Job {
                 label: label.into(),
+                hud_title: None,
+                mode: None,
                 actions: vec![Action::new("delay").with("seconds", 0)],
             });
         }

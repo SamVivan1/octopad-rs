@@ -54,6 +54,7 @@ pub fn ha_label(ha: &HaState) -> (HaHealth, &'static str) {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TrayAction {
     Show,
+    ToggleCheatSheet,
     Quit,
     Send(Command),
 }
@@ -96,8 +97,8 @@ impl Tray {
         // tray-icon draws through GTK on Linux, which must be initialised on
         // this thread first (ADR 0014). No display: no tray, like any refusal.
         #[cfg(target_os = "linux")]
-        if let Err(error) = gtk::init() {
-            tracing::warn!("no tray icon: GTK did not start: {error}");
+        if !crate::shell::init_gtk() {
+            tracing::warn!("no tray icon: GTK did not start");
             return None;
         }
         let state = MenuState::of(snapshot);
@@ -184,6 +185,12 @@ fn build_menu(state: &MenuState) -> Menu {
     let menu = Menu::new();
     let _ = menu.append(&MenuItem::with_id("show", "Open OctoPad", true, None));
     let _ = menu.append(&MenuItem::with_id(
+        "cheatsheet",
+        "Show cheat sheet",
+        true,
+        None,
+    ));
+    let _ = menu.append(&MenuItem::with_id(
         "save",
         if state.dirty { "Save changes" } else { "Save" },
         true,
@@ -263,6 +270,7 @@ fn build_menu(state: &MenuState) -> Menu {
 pub fn action_for(id: &str) -> Option<TrayAction> {
     Some(match id {
         "show" => TrayAction::Show,
+        "cheatsheet" => TrayAction::ToggleCheatSheet,
         "quit" => TrayAction::Quit,
         "save" => TrayAction::Send(Command::Save),
         "release" => TrayAction::Send(Command::ReleaseUsb),
@@ -294,6 +302,10 @@ mod tests {
     #[test]
     fn menu_ids_map_to_the_commands_the_window_would_send() {
         assert_eq!(action_for("show"), Some(TrayAction::Show));
+        assert_eq!(
+            action_for("cheatsheet"),
+            Some(TrayAction::ToggleCheatSheet)
+        );
         assert_eq!(action_for("quit"), Some(TrayAction::Quit));
         assert_eq!(action_for("save"), Some(TrayAction::Send(Command::Save)));
         assert_eq!(

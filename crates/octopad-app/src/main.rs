@@ -10,6 +10,9 @@
 
 mod app;
 mod forms;
+mod hud;
+#[cfg(target_os = "linux")]
+mod hud_gtk;
 mod icons;
 mod kinds;
 mod pages;
@@ -51,7 +54,13 @@ fn main() {
         shell::single::NAME,
         std::env::var("OCTOPAD_INSTANCE").unwrap_or_default()
     );
-    let shell::single::Role::First { guard, wake } = shell::single::acquire(&instance) else {
+    let request = if std::env::args().any(|arg| arg == "--cheat-sheet") {
+        shell::single::WakeKind::ToggleCheatSheet
+    } else {
+        shell::single::WakeKind::Show
+    };
+    let shell::single::Role::First { guard, wake } = shell::single::acquire(&instance, request)
+    else {
         return;
     };
 

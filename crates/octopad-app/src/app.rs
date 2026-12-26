@@ -21,10 +21,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use octopad_core::{
-    Command, Core, CoreOptions, Direction, Event, Level, Snapshot, ThemePref, Trigger, Update,
+    Command, Core, CoreOptions, Direction, Event, HudKind, Level, Snapshot, ThemePref, Trigger,
+    Update,
 };
 
+use crate::hud::{HudIcon, HudManager, OsdPayload, resolve_osd_icon};
 use crate::pages::{Page, SettingsTab};
+use crate::shell::single::WakeKind;
 use crate::theme::{Palette, palette};
 use crate::tray::{Tray, TrayAction};
 
@@ -253,8 +256,10 @@ pub struct OctoPadApp {
     prompt_shown: bool,
     /// Waiting for a save to land before doing this.
     saving_for: Option<Pending>,
-    /// A second launch asking this window to show itself.
-    wake: std::sync::mpsc::Receiver<()>,
+    /// A second launch asking this window to show itself or toggle the cheat sheet.
+    wake: std::sync::mpsc::Receiver<WakeKind>,
+    /// Transient OSD pill and quick 2x4 cheat-sheet overlay windows.
+    pub(crate) hud: HudManager,
     /// Set before a real quit so the close handler lets the window go.
     quitting: Rc<Cell<bool>>,
     /// The open window; `None` while closed to the tray.
@@ -271,7 +276,7 @@ impl OctoPadApp {
     pub fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
-        wake: std::sync::mpsc::Receiver<()>,
+        wake: std::sync::mpsc::Receiver<WakeKind>,
     ) -> Self {
         let core = Core::start(CoreOptions::default());
         let snapshot = core.snapshot();
@@ -298,6 +303,7 @@ impl OctoPadApp {
                     }
                 }
                 let Ok(window) = this.update(cx, |app, cx| {
+                    app.hud.poll();
                     if app.window.is_none() {
                         app.poll_closed(cx);
                     }
@@ -366,6 +372,7 @@ impl OctoPadApp {
             prompt_shown: false,
             saving_for: None,
             wake,
+            hud: HudManager::default(),
             quitting: Rc::new(Cell::new(false)),
             window: Some(window.window_handle()),
             closed: None,
@@ -551,6 +558,7 @@ impl OctoPadApp {
         match pending {
             Pending::Quit => {
                 self.quitting.set(true);
+                self.hud.close_all(cx);
                 // Let go of the app, so that the core shuts down in order.
                 self.closed = None;
                 cx.quit();
@@ -700,6 +708,9 @@ impl OctoPadApp {
                     window.activate_window();
                     self.mention_update();
                 }
+                TrayAction::ToggleCheatSheet => {
+                    self.toggle_cheat_sheet(cx);
+                }
                 TrayAction::Quit => {
                     crate::shell::show(window);
                     window.activate_window();
@@ -718,6 +729,9 @@ impl OctoPadApp {
                     self.mention_update();
                     self.reopen(cx);
                 }
+                TrayAction::ToggleCheatSheet => {
+                    self.toggle_cheat_sheet(cx);
+                }
                 TrayAction::Quit => self.request(Pending::Quit, cx),
                 TrayAction::Send(command) => self.send(command),
             }
@@ -731,13 +745,44 @@ impl OctoPadApp {
     /// Clicks in the tray, and second launches, since the last call.
     fn tray_actions(&self) -> Vec<TrayAction> {
         let mut actions = Vec::new();
-        while self.wake.try_recv().is_ok() {
-            actions.push(TrayAction::Show);
+        while let Ok(wake) = self.wake.try_recv() {
+            actions.push(match wake {
+                WakeKind::Show => TrayAction::Show,
+                WakeKind::ToggleCheatSheet => TrayAction::ToggleCheatSheet,
+            });
         }
         if let Some(tray) = self.tray.as_ref() {
             actions.extend(tray.poll());
         }
         actions
+    }
+
+    pub(crate) fn toggle_cheat_sheet(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self.snapshot.clone();
+        let settings = snapshot.hud.clone();
+        let mut hud = std::mem::take(&mut self.hud);
+        hud.toggle_cheat_sheet(snapshot, &settings, cx, |app| &mut app.hud);
+        self.hud = hud;
+    }
+
+    pub(crate) fn preview_osd(&mut self, cx: &mut Context<Self>) {
+        let settings = self.snapshot.hud.clone();
+        let main_active = self.main_window_active(cx);
+        let payload = OsdPayload {
+            kind: HudKind::Preset,
+            icon: HudIcon::OctoPad,
+            detail: "OctoPad HUD ready".into(),
+            key_hint: None,
+            repeat: 1,
+        };
+        let mut hud = std::mem::take(&mut self.hud);
+        hud.show_osd(payload, &settings, main_active, cx, |app| &mut app.hud);
+        self.hud = hud;
+    }
+
+    fn main_window_active(&self, cx: &mut App) -> bool {
+        self.window
+            .is_some_and(|w| w.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false))
     }
 
     /// Every time the window opens, say that an update waits.
@@ -852,6 +897,7 @@ impl OctoPadApp {
                     tray.sync(&snapshot);
                 }
                 self.snapshot = snapshot;
+                self.hud.sync_snapshot(self.snapshot.clone(), cx);
                 self.light_pressed_key(cx);
                 if !self.snapshot.dirty
                     && let Some(pending) = self.saving_for.take()
@@ -868,6 +914,46 @@ impl OctoPadApp {
                 }
                 Event::Toast { level, message } => {
                     self.message = Some((level, message));
+                }
+                Event::Hud {
+                    kind,
+                    title,
+                    detail,
+                    mode,
+                    action,
+                } => {
+                    if !self.snapshot.pick_mode {
+                        let settings = self.snapshot.hud.clone();
+                        if kind == HudKind::Layer && settings.cheat_sheet_on_layer_switch {
+                            let snapshot = self.snapshot.clone();
+                            let mut hud = std::mem::take(&mut self.hud);
+                            hud.show_cheat_sheet(
+                                snapshot,
+                                mode,
+                                false,
+                                &settings,
+                                cx,
+                                |app| &mut app.hud,
+                            );
+                            self.hud = hud;
+                        } else if settings.osd_enabled {
+                            let main_active = self.main_window_active(cx);
+                            let icon = resolve_osd_icon(kind, action.as_deref(), &detail);
+                            let key_hint = matches!(kind, HudKind::Action | HudKind::Error)
+                                .then_some(title)
+                                .filter(|t| t.starts_with('B'));
+                            let payload = OsdPayload {
+                                kind,
+                                icon,
+                                detail,
+                                key_hint,
+                                repeat: 1,
+                            };
+                            let mut hud = std::mem::take(&mut self.hud);
+                            hud.show_osd(payload, &settings, main_active, cx, |app| &mut app.hud);
+                            self.hud = hud;
+                        }
+                    }
                 }
                 Event::Failed { message } => {
                     // The save failed: stay where we are instead of quitting.
@@ -1160,6 +1246,11 @@ impl OctoPadApp {
                     ));
                 }
                 menu.separator()
+                    .item(Self::menu_item(
+                        &entity,
+                        "Show Cheat Sheet (Ctrl+/)",
+                        |app, cx| app.toggle_cheat_sheet(cx),
+                    ))
                     .item(Self::menu_item(&entity, "About OctoPad", |app, cx| {
                         app.settings_tab = SettingsTab::General;
                         app.go(Page::Settings, cx)
@@ -1396,6 +1487,9 @@ impl Render for OctoPadApp {
                     && let Some(page) = page_for_digit(&keys.key)
                 {
                     app.go(page, cx);
+                }
+                if keys.key == "/" && keys.modifiers.control && !event.is_held {
+                    app.toggle_cheat_sheet(cx);
                 }
                 // The arrows belong to a field or list while one has the keyboard.
                 if app.page == Page::Buttons

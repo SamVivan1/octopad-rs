@@ -90,6 +90,7 @@ pub(super) struct AppState {
     pub(super) monitors_source: Arc<dyn Fn() -> Vec<crate::actions::MonitorInfo> + Send + Sync>,
     pub(super) monitor_scan: Option<crossbeam_channel::Receiver<Vec<crate::actions::MonitorInfo>>>,
     pub(super) monitor_auto_switch: crate::snapshot::MonitorAutoSwitch,
+    pub(super) hud: crate::snapshot::HudSettings,
     pub(super) started_at: Instant,
     pub(super) usb_connected_at: Option<Instant>,
     pub(super) last_auto_switch_at: Option<Instant>,
@@ -139,6 +140,15 @@ fn preset_body(config: &Config) -> serde_json::Value {
     value
 }
 
+/// Compact key badge for the HUD pill (no middle dots or pill chrome).
+pub(super) fn hud_key_hint(index: u8, trigger: crate::config::Trigger) -> String {
+    match trigger {
+        crate::config::Trigger::Single => format!("B{}", index + 1),
+        crate::config::Trigger::Double => format!("B{} 2×", index + 1),
+        crate::config::Trigger::Hold => format!("B{} ━", index + 1),
+    }
+}
+
 impl AppState {
     /// True when the buttons no longer match the active user preset.
     pub(super) fn preset_modified(&self) -> bool {
@@ -186,6 +196,7 @@ impl AppState {
         let theme = storage::load_theme(&paths);
         let follow_pad = storage::load_follow_pad(&paths);
         let monitor_auto_switch = storage::load_monitor_auto_switch(&paths);
+        let hud = storage::load_hud_settings(&paths);
         Self {
             paths,
             app_version,
@@ -225,6 +236,7 @@ impl AppState {
             monitors_source: Arc::new(Vec::new),
             monitor_scan: None,
             monitor_auto_switch,
+            hud,
             started_at: Instant::now(),
             usb_connected_at: None,
             last_auto_switch_at: None,
@@ -253,10 +265,13 @@ impl AppState {
 
     /// Finished Home Assistant calls; true in `changed` when a snapshot differs.
     /// The pad told us which layer it is on. Remember it, and move the layer
-    /// tab along while the user wants that.
-    pub(super) fn note_pad_mode(&mut self, mode: crate::config::ModeId) {
+    /// tab along while the user wants that. Returns `true` only when the layer
+    /// actually changed from a previously known layer (never on initial connect).
+    pub(super) fn note_pad_mode(&mut self, mode: crate::config::ModeId) -> bool {
+        let changed = self.device.pad_mode.is_some_and(|prev| prev != mode);
         self.device.pad_mode = Some(mode);
         self.follow_pad_mode();
+        changed
     }
 
     /// Put the layer tab on the pad's layer when following.
@@ -296,6 +311,8 @@ impl AppState {
         if press.index as usize == crate::config::RESERVED_BUTTON {
             return (press.trigger == crate::config::Trigger::Single).then(|| Job {
                 label: "Button 1 / single".into(),
+                hud_title: Some(hud_key_hint(press.index, press.trigger)),
+                mode: Some(press.mode),
                 actions: vec![Action::new("mode_toggle")],
             });
         }
@@ -309,6 +326,8 @@ impl AppState {
             .collect();
         (!actions.is_empty()).then(|| Job {
             label: format!("Button {} / {}", press.index + 1, press.trigger.as_str()),
+            hud_title: Some(hud_key_hint(press.index, press.trigger)),
+            mode: Some(press.mode),
             actions,
         })
     }
@@ -427,6 +446,8 @@ impl AppState {
             .with("skipIfCurrent", serde_json::json!(true));
         self.pending_jobs.push(Job {
             label: "Monitor auto-switch".into(),
+            hud_title: Some("Monitor".into()),
+            mode: None,
             actions: vec![action],
         });
         vec![super::info_console(format!(
@@ -475,6 +496,7 @@ impl AppState {
             monitors: self.monitors.clone(),
             monitors_loading: self.monitors_loading,
             monitor_auto_switch: self.monitor_auto_switch.clone(),
+            hud: self.hud.clone(),
             ha: self.ha_rt.state().clone(),
             updates: self.update_rt.state(),
             theme: self.theme,
@@ -612,7 +634,8 @@ impl AppState {
             | Command::RescanApps
             | Command::RefreshMonitors
             | Command::TestMonitorInput { .. }
-            | Command::SetMonitorAutoSwitch { .. } => handlers::system::handle(self, command),
+            | Command::SetMonitorAutoSwitch { .. }
+            | Command::SetHudSettings { .. } => handlers::system::handle(self, command),
             Command::SetHaCredentials { .. }
             | Command::TestHaConnection
             | Command::ReloadEntities { .. }

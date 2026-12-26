@@ -21,6 +21,8 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
             // same `[ACTION]` console lines, the real result.
             state.pending_jobs.push(Job {
                 label: "Home Assistant test".into(),
+                hud_title: Some("Home Assistant".into()),
+                mode: Some(crate::core::mode_id(state.mode_index)),
                 actions: vec![action],
             });
             Vec::new()

@@ -159,6 +159,8 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
             actions.push(action);
             state.pending_jobs.push(Job {
                 label: "Test".into(),
+                hud_title: Some("Test".into()),
+                mode: Some(crate::core::mode_id(state.mode_index)),
                 actions,
             });
         }

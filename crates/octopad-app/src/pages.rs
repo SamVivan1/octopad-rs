@@ -1363,9 +1363,212 @@ impl OctoPadApp {
             })
     }
 
-    /// How the window looks, and what this is.
+    /// How the window looks, on-screen HUD settings, and what this is.
     fn settings_general(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use octopad_core::HudPosition;
+
         let p = self.palette(cx);
+        let hud = self.snapshot.hud.clone();
+        let osd_on = hud.osd_enabled;
+        let cheat_on = hud.cheat_sheet_on_layer_switch;
+        let osd_ms = hud.osd_duration_ms;
+        let cheat_ms = hud.cheat_sheet_duration_ms;
+
+        let toggle_osd = {
+            let mut next = hud.clone();
+            next.osd_enabled = !osd_on;
+            let btn = Button::new("hud-toggle-osd")
+                .small()
+                .label(if osd_on { "On" } else { "Off" })
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.send(Command::SetHudSettings {
+                        settings: next.clone(),
+                    });
+                    cx.notify();
+                }));
+            if osd_on { btn.primary() } else { btn.outline() }
+        };
+
+        let toggle_cheat = {
+            let mut next = hud.clone();
+            next.cheat_sheet_on_layer_switch = !cheat_on;
+            let btn = Button::new("hud-toggle-cheat")
+                .small()
+                .label(if cheat_on { "On" } else { "Off" })
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.send(Command::SetHudSettings {
+                        settings: next.clone(),
+                    });
+                    cx.notify();
+                }));
+            if cheat_on {
+                btn.primary()
+            } else {
+                btn.outline()
+            }
+        };
+
+        let pos_chips = h_flex().gap_1().flex_wrap().children(HudPosition::ALL.map(|pos| {
+            let active = hud.position == pos;
+            let mut next = hud.clone();
+            next.position = pos;
+            let chip = Button::new(format!("hud-pos-{}", pos.as_str()))
+                .xsmall()
+                .label(pos.label())
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.send(Command::SetHudSettings {
+                        settings: next.clone(),
+                    });
+                    cx.notify();
+                }));
+            if active {
+                chip.primary().into_any_element()
+            } else {
+                chip.outline().into_any_element()
+            }
+        }));
+
+        let duration_stepper = |id: &'static str,
+                                label: &'static str,
+                                value_ms: u32,
+                                step: i32,
+                                min_ms: u32,
+                                max_ms: u32,
+                                apply: fn(&mut octopad_core::HudSettings, u32)| {
+            let mut dec_cfg = hud.clone();
+            apply(
+                &mut dec_cfg,
+                (value_ms as i32 - step).clamp(min_ms as i32, max_ms as i32) as u32,
+            );
+            let mut inc_cfg = hud.clone();
+            apply(
+                &mut inc_cfg,
+                (value_ms as i32 + step).clamp(min_ms as i32, max_ms as i32) as u32,
+            );
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(muted_text(&p, label))
+                .child(div().flex_1())
+                .child(
+                    Button::new(format!("{id}-dec"))
+                        .xsmall()
+                        .outline()
+                        .label("−")
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.send(Command::SetHudSettings {
+                                settings: dec_cfg.clone(),
+                            });
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .w(px(52.))
+                        .text_xs()
+                        .text_center()
+                        .child(format!("{:.1} s", value_ms as f32 / 1000.0)),
+                )
+                .child(
+                    Button::new(format!("{id}-inc"))
+                        .xsmall()
+                        .outline()
+                        .label("+")
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.send(Command::SetHudSettings {
+                                settings: inc_cfg.clone(),
+                            });
+                            cx.notify();
+                        })),
+                )
+        };
+
+        let mut hud_card = card(&p)
+            .child(div().text_sm().child("On-screen HUD"))
+            .child(muted_text(
+                &p,
+                "Show a compact floating pill when actions run and a 2x4 cheat sheet when switching layers, both at the chosen corner. Stored in ui.json on this machine.",
+            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(muted_text(&p, "Action & status OSD"))
+                    .child(div().flex_1())
+                    .child(toggle_osd),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(muted_text(&p, "Cheat sheet on layer switch"))
+                    .child(div().flex_1())
+                    .child(toggle_cheat),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(muted_text(&p, "Position"))
+                    .child(pos_chips),
+            )
+            .child(duration_stepper(
+                "hud-osd-ms",
+                "OSD duration",
+                osd_ms,
+                250,
+                500,
+                5000,
+                |cfg, v| cfg.osd_duration_ms = v,
+            ))
+            .child(duration_stepper(
+                "hud-cheat-ms",
+                "Cheat-sheet duration",
+                cheat_ms,
+                500,
+                1000,
+                10_000,
+                |cfg, v| cfg.cheat_sheet_duration_ms = v,
+            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("hud-preview-osd")
+                            .small()
+                            .outline()
+                            .label("Preview OSD")
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.preview_osd(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("hud-toggle-sheet-btn")
+                            .small()
+                            .outline()
+                            .label("Show cheat sheet")
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.toggle_cheat_sheet(cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(muted_text(
+                &p,
+                "Press Ctrl+/ in the window, use the tray menu, or bind `octopad-app --cheat-sheet` as an OS global shortcut.",
+            ));
+        if self.hud.using_xwayland_popup() {
+            hud_card = hud_card.child(muted_text(
+                &p,
+                "This Wayland session does not support layer-shell overlays; using XWayland popup windows at the chosen corner.",
+            ));
+        } else if self.hud.is_wayland_without_layer_shell() {
+            hud_card = hud_card.child(muted_text(
+                &p,
+                "This Wayland session lacks both layer-shell and XWayland; background OSD pills use desktop notifications.",
+            ));
+        }
+
         settings_body("settings-general")
             .child(
                 card(&p)
@@ -1376,6 +1579,7 @@ impl OctoPadApp {
                     ))
                     .child(self.theme_segment(cx)),
             )
+            .child(hud_card)
             .child(
                 card(&p)
                     .child(div().text_sm().child("About OctoPad"))

@@ -1,7 +1,7 @@
 //! Everything that talks to the pad: lines in, lines out, presses, action-table sync.
 
 use super::info_console;
-use crate::event::{Direction, Event, Level};
+use crate::event::{Direction, Event, HudKind, Level};
 use crate::protocol::{ButtonEvent, TransportLink};
 use crate::snapshot::{DeviceState, TransportState};
 use crate::transport::ble::BleEvent;
@@ -94,10 +94,19 @@ impl AppState {
             let pad_typed = crate::protocol::is_pad_typed(&line);
             // The prefix is the layer the pad was on when the key went down,
             // so it is the freshest word on the layer, whoever hears the press.
-            self.note_pad_mode(press.mode);
+            if self.note_pad_mode(press.mode) {
+                events.push(Event::hud(
+                    HudKind::Layer,
+                    "Layer",
+                    press.mode.label(),
+                    Some(press.mode),
+                ));
+            }
             events.extend(self.on_press(link, press, pad_typed));
         } else if let Some(mode) = crate::protocol::parse_mode_line(&line) {
-            self.note_pad_mode(mode);
+            if self.note_pad_mode(mode) {
+                events.push(Event::hud(HudKind::Layer, "Layer", mode.label(), Some(mode)));
+            }
         } else if upper.starts_with("HELLO:") {
             match crate::protocol::parse_hello(&line) {
                 Some(hello) => self.learn_hello(hello),
@@ -113,8 +122,10 @@ impl AppState {
             if !info.version.is_empty() {
                 self.device.firmware_version = Some(info.version);
             }
-            if let Some(mode) = info.mode {
-                self.note_pad_mode(mode);
+            if let Some(mode) = info.mode
+                && self.note_pad_mode(mode)
+            {
+                events.push(Event::hud(HudKind::Layer, "Layer", mode.label(), Some(mode)));
             }
             self.device.active_host = info.host.or(self.device.active_host);
             self.device.protocol_version = info.proto.or(self.device.protocol_version);
@@ -173,6 +184,12 @@ impl AppState {
             events.push(Event::toast(
                 Level::Info,
                 format!("The pad is now on Host {host}"),
+            ));
+            events.push(Event::hud(
+                HudKind::Host,
+                format!("Host {host}"),
+                "Active host switched",
+                self.device.pad_mode,
             ));
             // Each host has its own keymap on the pad.
             events.extend(self.auto_sync(Instant::now()));
@@ -333,7 +350,7 @@ impl AppState {
             index: press.index,
             trigger: press.trigger,
         });
-        let events = vec![
+        let mut events = vec![
             info_console(format!(
                 "[PRESS] {what}{}",
                 if pad_typed {
@@ -357,6 +374,40 @@ impl AppState {
         }
         if pad_typed {
             // The pad already did it; running it here would type twice.
+            // Still emit a safe HUD event without leaking raw typed text.
+            if press.index as usize != crate::config::RESERVED_BUTTON
+                && let Some(button) = self
+                    .saved_config
+                    .button_in_mode(press.mode, press.index as usize)
+            {
+                let first = button
+                    .actions(press.trigger)
+                    .into_iter()
+                    .find(|action| !action.is_none());
+                let action_hint = first.as_ref().map(|a| a.kind.clone());
+                let detail = match first {
+                    Some(action) if action.is("text") => {
+                        let label = button.label.trim();
+                        if label.is_empty() {
+                            "Text typed".to_string()
+                        } else {
+                            label.to_string()
+                        }
+                    }
+                    Some(action) => action.summary(),
+                    None => button.label.trim().to_string(),
+                };
+                if !detail.is_empty() {
+                    let key_hint = crate::core::state::hud_key_hint(press.index, press.trigger);
+                    events.push(Event::hud_with_action(
+                        HudKind::Action,
+                        key_hint,
+                        detail,
+                        Some(press.mode),
+                        action_hint,
+                    ));
+                }
+            }
             return events;
         }
         if let Some(job) = self.job_for(&press) {

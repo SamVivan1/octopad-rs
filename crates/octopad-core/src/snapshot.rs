@@ -40,6 +40,102 @@ pub struct MonitorAutoSwitch {
     pub target_label: Option<String>,
 }
 
+/// Corner or edge where the on-screen HUD sits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudPosition {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    #[default]
+    BottomRight,
+}
+
+impl HudPosition {
+    pub const ALL: [Self; 6] = [
+        Self::TopLeft,
+        Self::TopCenter,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomCenter,
+        Self::BottomRight,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top_left",
+            Self::TopCenter => "top_center",
+            Self::TopRight => "top_right",
+            Self::BottomLeft => "bottom_left",
+            Self::BottomCenter => "bottom_center",
+            Self::BottomRight => "bottom_right",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TopLeft => "Top Left",
+            Self::TopCenter => "Top Center",
+            Self::TopRight => "Top Right",
+            Self::BottomLeft => "Bottom Left",
+            Self::BottomCenter => "Bottom Center",
+            Self::BottomRight => "Bottom Right",
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_osd_duration_ms() -> u32 {
+    1800
+}
+
+fn default_cheat_sheet_duration_ms() -> u32 {
+    3000
+}
+
+/// Machine-local on-screen HUD preferences. Stored in `ui.json`, never in the
+/// shared `config.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HudSettings {
+    #[serde(default = "default_true")]
+    pub osd_enabled: bool,
+    #[serde(default = "default_true")]
+    pub cheat_sheet_on_layer_switch: bool,
+    #[serde(default)]
+    pub position: HudPosition,
+    #[serde(default = "default_osd_duration_ms")]
+    pub osd_duration_ms: u32,
+    #[serde(default = "default_cheat_sheet_duration_ms")]
+    pub cheat_sheet_duration_ms: u32,
+}
+
+impl Default for HudSettings {
+    fn default() -> Self {
+        Self {
+            osd_enabled: true,
+            cheat_sheet_on_layer_switch: true,
+            position: HudPosition::BottomRight,
+            osd_duration_ms: default_osd_duration_ms(),
+            cheat_sheet_duration_ms: default_cheat_sheet_duration_ms(),
+        }
+    }
+}
+
+impl HudSettings {
+    /// Clamp durations to safe bounds.
+    pub fn normalized(mut self) -> Self {
+        self.osd_duration_ms = self.osd_duration_ms.clamp(500, 10_000);
+        self.cheat_sheet_duration_ms = self.cheat_sheet_duration_ms.clamp(1000, 15_000);
+        self
+    }
+}
+
 /// How the window picks light or dark. A preference only: the colours belong
 /// to the window, the core just remembers the choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +340,8 @@ pub struct Snapshot {
     pub follow_pad: bool,
     /// Presses select keys instead of running them.
     pub pick_mode: bool,
+    /// Machine-local on-screen HUD settings (stored in `ui.json`).
+    pub hud: HudSettings,
     /// The latest physical press, for the window to flash a key.
     pub last_press: Option<PadPress>,
 }
@@ -282,6 +380,7 @@ impl Default for Snapshot {
             theme: ThemePref::default(),
             follow_pad: true,
             pick_mode: false,
+            hud: HudSettings::default(),
             last_press: None,
         }
     }

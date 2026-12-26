@@ -2,7 +2,7 @@
 
 use crate::command::Command;
 use crate::config::{self, Config, normalize_value};
-use crate::event::{Event, Level};
+use crate::event::{Event, HudKind, Level};
 use crate::storage::{self};
 
 use crate::core::state::AppState;
@@ -13,11 +13,23 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
         Command::ApplyBuiltInPreset { id } => {
             let value = config::apply_builtin_preset(&id);
             if let Some(config) = Config::from_value(&value) {
+                let display = config::BUILT_IN_PRESETS
+                    .iter()
+                    .find(|(preset_id, _, _)| *preset_id == id)
+                    .map(|(_, name, _)| *name)
+                    .unwrap_or(id.as_str())
+                    .to_string();
                 state.replace_config(config, "built-in preset");
                 state.active_preset = None;
                 events.push(Event::toast(
                     Level::Info,
                     "Built-in preset applied - save to keep it",
+                ));
+                events.push(Event::hud(
+                    HudKind::Preset,
+                    "Preset",
+                    display,
+                    Some(crate::core::mode_id(state.mode_index)),
                 ));
             }
         }
@@ -60,8 +72,14 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
                 if let Some(config) = Config::from_value(&value) {
                     state.replace_config(config, "user preset");
                     state.active_preset = Some(name.clone());
-                    state.config.active_preset = Some(name);
+                    state.config.active_preset = Some(name.clone());
                     events.push(Event::toast(Level::Info, "Preset loaded - save to keep it"));
+                    events.push(Event::hud(
+                        HudKind::Preset,
+                        "Preset",
+                        name,
+                        Some(crate::core::mode_id(state.mode_index)),
+                    ));
                 }
             }
             None => events.push(Event::failed(format!("Preset '{name}' not found"))),

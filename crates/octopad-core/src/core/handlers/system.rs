@@ -38,6 +38,8 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
                 );
             state.pending_jobs.push(Job {
                 label: "Test monitor input".into(),
+                hud_title: Some("Monitor".into()),
+                mode: None,
                 actions: vec![action],
             });
             events.push(Event::toast(
@@ -50,6 +52,13 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
                 events.push(Event::failed(error.to_string()));
             }
             state.monitor_auto_switch = config;
+        }
+        Command::SetHudSettings { settings } => {
+            let settings = settings.normalized();
+            if let Err(error) = storage::save_hud_settings(&state.paths, &settings) {
+                events.push(Event::failed(error.to_string()));
+            }
+            state.hud = settings;
         }
         _ => unreachable!("apply() routes only this group here"),
     }

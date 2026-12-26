@@ -202,6 +202,12 @@ pub enum Command {
         config: crate::snapshot::MonitorAutoSwitch,
     },
 
+    // ---- HUD -------------------------------------------------------------
+    /// Save machine-local on-screen HUD settings in `ui.json`.
+    SetHudSettings {
+        settings: crate::snapshot::HudSettings,
+    },
+
     // ---- updates ---------------------------------------------------------
     CheckUpdates,
     InstallAppUpdate,
@@ -288,6 +294,7 @@ impl Command {
             Self::RefreshMonitors => "refreshMonitors",
             Self::TestMonitorInput { .. } => "testMonitorInput",
             Self::SetMonitorAutoSwitch { .. } => "setMonitorAutoSwitch",
+            Self::SetHudSettings { .. } => "setHudSettings",
             Self::CheckUpdates => "checkUpdates",
             Self::InstallAppUpdate => "installAppUpdate",
             Self::InstallFirmware { .. } => "installFirmware",

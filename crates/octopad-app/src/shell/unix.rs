@@ -3,12 +3,13 @@
 //! which tells the first to show its window, and exits. A socket left behind by
 //! a crash refuses the connection and is replaced.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
+use std::time::Duration;
 
-use super::single::{Guard, Role};
+use super::single::{Guard, Role, WakeKind};
 
 /// Owns the socket file; removes it on drop.
 pub struct Held(PathBuf);
@@ -40,7 +41,19 @@ fn first(path: &Path, listener: UnixListener) -> Role {
         .name("octopad-single".into())
         .spawn(move || {
             for stream in listener.incoming() {
-                if stream.is_ok() && sender.send(()).is_err() {
+                let Ok(mut stream) = stream else {
+                    continue;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+                let mut buf = [0u8; 32];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let msg = std::str::from_utf8(&buf[..n]).unwrap_or("").trim();
+                let kind = if msg == "cheatsheet" {
+                    WakeKind::ToggleCheatSheet
+                } else {
+                    WakeKind::Show
+                };
+                if sender.send(kind).is_err() {
                     return;
                 }
             }
@@ -52,17 +65,21 @@ fn first(path: &Path, listener: UnixListener) -> Role {
     }
 }
 
-pub fn acquire(name: &str) -> Role {
-    acquire_at(&socket_path(name))
+pub fn acquire(name: &str, request: WakeKind) -> Role {
+    acquire_at(&socket_path(name), request)
 }
 
-fn acquire_at(path: &Path) -> Role {
+fn acquire_at(path: &Path, request: WakeKind) -> Role {
+    let payload: &[u8] = match request {
+        WakeKind::Show => b"show",
+        WakeKind::ToggleCheatSheet => b"cheatsheet",
+    };
     for _ in 0..2 {
         match UnixListener::bind(path) {
             Ok(listener) => return first(path, listener),
             Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
                 if let Ok(mut stream) = UnixStream::connect(path) {
-                    let _ = stream.write_all(b"show");
+                    let _ = stream.write_all(payload);
                     return Role::Second;
                 }
                 // Nobody answers: a stale file from a crashed run.
@@ -92,14 +109,34 @@ mod tests {
     #[test]
     fn a_second_launch_wakes_the_first_and_is_told_to_exit() {
         let socket = path("wake");
-        let Role::First { guard, wake } = acquire_at(&socket) else {
+        let Role::First { guard, wake } = acquire_at(&socket, WakeKind::Show) else {
             panic!("the first launch must be first");
         };
         assert!(wake.try_recv().is_err());
-        assert!(matches!(acquire_at(&socket), Role::Second));
-        wake.recv_timeout(Duration::from_secs(2)).expect("woken");
+        assert!(matches!(acquire_at(&socket, WakeKind::Show), Role::Second));
+        assert_eq!(
+            wake.recv_timeout(Duration::from_secs(2)).expect("woken"),
+            WakeKind::Show
+        );
         drop(guard);
         assert!(!socket.exists(), "the socket goes with the first instance");
+    }
+
+    #[test]
+    fn a_second_launch_can_toggle_the_cheat_sheet() {
+        let socket = path("cheatsheet");
+        let Role::First { guard, wake } = acquire_at(&socket, WakeKind::Show) else {
+            panic!("the first launch must be first");
+        };
+        assert!(matches!(
+            acquire_at(&socket, WakeKind::ToggleCheatSheet),
+            Role::Second
+        ));
+        assert_eq!(
+            wake.recv_timeout(Duration::from_secs(2)).expect("woken"),
+            WakeKind::ToggleCheatSheet
+        );
+        drop(guard);
     }
 
     #[test]
@@ -108,7 +145,7 @@ mod tests {
         // Bind and leak the file without a listener behind it.
         drop(UnixListener::bind(&socket).unwrap());
         assert!(socket.exists());
-        let Role::First { guard, .. } = acquire_at(&socket) else {
+        let Role::First { guard, .. } = acquire_at(&socket, WakeKind::Show) else {
             panic!("a dead socket must not block the launch");
         };
         drop(guard);

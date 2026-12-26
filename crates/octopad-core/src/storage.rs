@@ -115,6 +115,30 @@ pub fn save_monitor_auto_switch(
     save_ui_value(paths, "monitorAutoSwitch", value)
 }
 
+/// Machine-local on-screen HUD settings from `ui.json`.
+pub fn load_hud_settings(paths: &CorePaths) -> crate::snapshot::HudSettings {
+    std::fs::read_to_string(paths.ui_file())
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.get("hud").cloned())
+        .and_then(|raw| serde_json::from_value::<crate::snapshot::HudSettings>(raw).ok())
+        .map(crate::snapshot::HudSettings::normalized)
+        .unwrap_or_default()
+}
+
+pub fn save_hud_settings(
+    paths: &CorePaths,
+    settings: &crate::snapshot::HudSettings,
+) -> Result<(), CoreError> {
+    let value = serde_json::to_value(settings.clone().normalized()).map_err(|error| {
+        CoreError::Io {
+            path: paths.ui_file(),
+            source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+        }
+    })?;
+    save_ui_value(paths, "hud", value)
+}
+
 /// Set one key of `ui.json`, keeping the others.
 fn save_ui_value(paths: &CorePaths, key: &str, value: serde_json::Value) -> Result<(), CoreError> {
     let mut object = std::fs::read_to_string(paths.ui_file())
@@ -389,6 +413,32 @@ mod tests {
         assert!(
             !paths.config_file().exists(),
             "machine-local setting must not touch config.json"
+        );
+    }
+
+    #[test]
+    fn hud_settings_round_trip_and_clamp_in_ui_json() {
+        use crate::snapshot::{HudPosition, HudSettings};
+
+        let paths = CorePaths::at(temp_dir("hud-settings"));
+        assert_eq!(load_hud_settings(&paths), HudSettings::default());
+        let raw = HudSettings {
+            osd_enabled: false,
+            cheat_sheet_on_layer_switch: true,
+            position: HudPosition::TopCenter,
+            osd_duration_ms: 50,
+            cheat_sheet_duration_ms: 99_999,
+        };
+        save_hud_settings(&paths, &raw).expect("save");
+        let loaded = load_hud_settings(&paths);
+        assert!(!loaded.osd_enabled);
+        assert!(loaded.cheat_sheet_on_layer_switch);
+        assert_eq!(loaded.position, HudPosition::TopCenter);
+        assert_eq!(loaded.osd_duration_ms, 500);
+        assert_eq!(loaded.cheat_sheet_duration_ms, 15_000);
+        assert!(
+            !paths.config_file().exists(),
+            "machine-local HUD setting must not touch config.json"
         );
     }
 }

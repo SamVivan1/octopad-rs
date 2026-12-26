@@ -10,19 +10,30 @@ icon_assets!(
     Extra,
     [
         AppWindow,
+        Camera,
+        CircleAlert,
         House,
         Keyboard,
         Layers,
+        Lock,
+        Mic,
+        MicOff,
         Monitor,
         MonitorSmartphone,
         MousePointerClick,
         Music,
+        Play,
         Power,
+        SkipBack,
+        SkipForward,
         SquareTerminal,
         Timer,
         Type,
+        Volume1,
         Volume2,
+        VolumeX,
         Webhook,
+        X,
         Zap,
     ]
 );
@@ -57,7 +68,13 @@ mod tests {
         let kinds = octopad_core::Action::KINDS
             .iter()
             .map(|(kind, _)| crate::kinds::kind_icon(kind));
-        for icon in kinds.chain([IconName::MousePointerClick]) {
+        let hud_icons = crate::hud::HudIcon::ALL
+            .iter()
+            .filter_map(|icon| icon.icon_name());
+        for icon in kinds
+            .chain(hud_icons)
+            .chain([IconName::MousePointerClick, IconName::X])
+        {
             let path = icon.path();
             assert!(
                 matches!(AppAssets.load(&path), Ok(Some(_))),

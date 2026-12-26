@@ -10,6 +10,8 @@ mod unix;
 mod windows;
 
 #[cfg(not(windows))]
-pub use fallback::{hide, show};
+pub use fallback::{configure_hud_window, hide, show};
+#[cfg(target_os = "linux")]
+pub use fallback::init_gtk;
 #[cfg(windows)]
-pub use windows::{hide, show};
+pub use windows::{configure_hud_window, hide, show};
