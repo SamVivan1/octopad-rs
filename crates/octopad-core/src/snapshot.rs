@@ -220,6 +220,14 @@ pub struct HaState {
     pub entity_count: u32,
     /// Controllable entities, sorted by domain then friendly name.
     pub entities: Vec<HaEntity>,
+    /// Where the token is stored: "keyring", "file", or "" when not configured.
+    pub token_storage: String,
+}
+
+impl HaState {
+    pub fn entity(&self, id: &str) -> Option<&HaEntity> {
+        self.entities.iter().find(|entity| entity.entity_id == id)
+    }
 }
 
 /// One Home Assistant entity the action editor can offer. Field names are the
@@ -233,6 +241,8 @@ pub struct HaEntity {
     pub icon: Option<String>,
     pub services: Vec<String>,
     pub default_service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

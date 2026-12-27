@@ -2,13 +2,14 @@
 //! every network call on a short-lived thread so a slow server never stalls
 //! presses ([ADR 0012](../../../../docs/decisions/0012-ureq-http.md)).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
 use super::client::{self, Check};
-use super::config::{self, Credentials};
+use super::config::{self, Credentials, TokenStorage, TokenStore};
 use super::entities;
 use super::http::Http;
 use super::live::{LiveHomeAssistant, SharedCredentials};
@@ -19,6 +20,10 @@ use crate::storage::CorePaths;
 
 /// The header pill is refreshed this often while a server is configured.
 pub const PING_EVERY: Duration = Duration::from_secs(30);
+/// Entity states are refreshed this often while connected.
+pub const STATE_EVERY: Duration = Duration::from_secs(15);
+/// After a successful service call, wait this long before refreshing states.
+pub const AFTER_CALL: Duration = Duration::from_millis(800);
 /// After a failed background scan, wait this long before trying again
 /// (`SCAN_RETRY_DELAY` in the Python app).
 pub const SCAN_RETRY: Duration = Duration::from_secs(30);
@@ -38,6 +43,8 @@ enum Outcome {
 pub struct HaRuntime {
     http: Arc<dyn Http>,
     paths: CorePaths,
+    store: Arc<dyn TokenStore>,
+    token_storage: Option<TokenStorage>,
     credentials: SharedCredentials,
     /// False in tests and headless runs: nothing is sent unless a test injects
     /// a fake server.
@@ -51,16 +58,29 @@ pub struct HaRuntime {
     check_inflight: bool,
     scan_inflight: bool,
     last_check: Option<Instant>,
+    last_scan: Option<Instant>,
+    refresh_at: Option<Instant>,
+    refresh_flag: Arc<AtomicBool>,
     last_scan_failed: Option<Instant>,
     changed: bool,
 }
 
 impl HaRuntime {
-    pub fn new(paths: CorePaths, http: Arc<dyn Http>, network: bool) -> Self {
+    pub fn new(
+        paths: CorePaths,
+        http: Arc<dyn Http>,
+        network: bool,
+        store: Arc<dyn TokenStore>,
+    ) -> Self {
         let (tx, rx) = unbounded();
-        let creds = config::load(&paths);
+        let loaded = config::load(&paths, store.as_ref());
+        let (creds, token_storage) = match loaded {
+            Some((creds, storage)) => (Some(creds), Some(storage)),
+            None => (None, None),
+        };
         let mut state = HaState {
             entity_source: "empty".into(),
+            token_storage: token_storage.map_or("", TokenStorage::as_str).into(),
             ..HaState::default()
         };
         if let Some(creds) = &creds {
@@ -74,6 +94,8 @@ impl HaRuntime {
         let mut runtime = Self {
             http,
             paths,
+            store,
+            token_storage,
             credentials: Arc::new(RwLock::new(creds)),
             network,
             generation: 0,
@@ -84,6 +106,9 @@ impl HaRuntime {
             check_inflight: false,
             scan_inflight: false,
             last_check: None,
+            last_scan: None,
+            refresh_at: None,
+            refresh_flag: Arc::new(AtomicBool::new(false)),
             last_scan_failed: None,
             changed: false,
         };
@@ -95,11 +120,12 @@ impl HaRuntime {
         &self.state
     }
 
-    /// The executor's view of Home Assistant; shares the credentials.
+    /// The executor's view of Home Assistant; shares the credentials and refresh flag.
     pub fn live(&self) -> LiveHomeAssistant {
         LiveHomeAssistant {
             http: self.http.clone(),
             credentials: self.credentials.clone(),
+            refresh: self.refresh_flag.clone(),
         }
     }
 
@@ -147,15 +173,19 @@ impl HaRuntime {
     /// Save new credentials. Cached entities of the old server are dropped.
     pub fn set_credentials(&mut self, url: &str, token: &str) -> Result<Vec<Event>, CoreError> {
         let creds = Credentials::new(url, token);
-        config::save(&self.paths, &creds)?;
+        let storage = config::save(&self.paths, self.store.as_ref(), &creds)?;
         entities::clear_cache(&self.paths);
         self.generation += 1;
         self.check_inflight = false;
         self.scan_inflight = false;
         self.last_check = None;
+        self.last_scan = None;
+        self.refresh_at = None;
+        self.refresh_flag.store(false, Ordering::Release);
         self.last_scan_failed = None;
         self.announce_check = false;
         let configured = creds.is_configured();
+        self.token_storage = configured.then_some(storage);
         self.state = HaState {
             configured,
             url: configured.then(|| creds.url.clone()),
@@ -164,23 +194,35 @@ impl HaRuntime {
             } else {
                 "Home Assistant not configured".into()
             },
+            token_storage: if configured {
+                storage.as_str().into()
+            } else {
+                String::new()
+            },
             ..HaState::default()
         };
         self.sync_entity_fields("empty");
         *self
             .credentials
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(creds);
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(creds.clone());
         self.changed = true;
         if configured && self.network {
             self.state.checking = true;
             self.spawn_check();
             self.spawn_scan(true);
         }
-        Ok(vec![Event::toast(
-            Level::Info,
-            "Home Assistant settings saved",
-        )])
+        if storage == TokenStorage::File && !creds.token.is_empty() {
+            Ok(vec![Event::toast(
+                Level::Warning,
+                "Home Assistant settings saved. No system keyring was available, so the token is stored in ha_config.json.",
+            )])
+        } else {
+            Ok(vec![Event::toast(
+                Level::Info,
+                "Home Assistant settings saved",
+            )])
+        }
     }
 
     /// "Test" button: check now and announce the result.
@@ -242,8 +284,17 @@ impl HaRuntime {
         });
     }
 
-    /// Apply finished network calls and ping now and then. Returns the toasts
-    /// the user is owed.
+    fn identity_changed(old: &[HaEntity], new: &[HaEntity]) -> bool {
+        if old.len() != new.len() {
+            return true;
+        }
+        old.iter()
+            .zip(new.iter())
+            .any(|(a, b)| a.entity_id != b.entity_id || a.friendly_name != b.friendly_name)
+    }
+
+    /// Apply finished network calls, ping now and then, and refresh entity states.
+    /// Returns the toasts the user is owed.
     pub fn poll(&mut self, now: Instant) -> Vec<Event> {
         let mut events = Vec::new();
         while let Ok(outcome) = self.rx.try_recv() {
@@ -281,16 +332,25 @@ impl HaRuntime {
                         continue;
                     }
                     self.scan_inflight = false;
+                    self.last_scan = Some(now);
                     match result {
                         Ok(list) => {
                             self.last_scan_failed = None;
-                            if let Some(creds) = self.current() {
+                            let should_save_cache = forced
+                                || self.state.entity_source != "live"
+                                || Self::identity_changed(&self.state.entities, &list);
+                            if should_save_cache && let Some(creds) = self.current() {
                                 entities::save_cache(&self.paths, &creds.url, &list);
                             }
                             let count = list.len();
+                            let list_changed = list != self.state.entities;
+                            let source_changed = self.state.entity_source
+                                != if list.is_empty() { "empty" } else { "live" };
                             self.state.entities = list;
                             self.sync_entity_fields("live");
-                            self.changed = true;
+                            if list_changed || source_changed {
+                                self.changed = true;
+                            }
                             if forced {
                                 events.push(Event::toast(
                                     Level::Info,
@@ -311,6 +371,19 @@ impl HaRuntime {
                 }
             }
         }
+        if self.refresh_flag.swap(false, Ordering::AcqRel) {
+            self.refresh_at = Some(now + AFTER_CALL);
+        }
+        if self.network && self.is_configured() && self.state.connected && !self.scan_inflight {
+            let due_after_call = self.refresh_at.is_some_and(|at| now >= at);
+            let due_periodic = self
+                .last_scan
+                .is_some_and(|at| now.saturating_duration_since(at) >= STATE_EVERY);
+            if due_after_call || due_periodic {
+                self.refresh_at = None;
+                self.spawn_scan(false);
+            }
+        }
         if self.is_configured()
             && self
                 .last_check
@@ -325,6 +398,8 @@ impl HaRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actions::HomeAssistant;
+    use crate::ha::config::{MemoryStore, NoKeyring};
     use crate::ha::http::HttpError;
     use crate::ha::http::fake::FakeHttp;
 
@@ -351,7 +426,12 @@ mod tests {
     }
 
     fn runtime(tag: &str, http: &Arc<FakeHttp>) -> HaRuntime {
-        HaRuntime::new(CorePaths::at(dir(tag)), http.clone(), true)
+        HaRuntime::new(
+            CorePaths::at(dir(tag)),
+            http.clone(),
+            true,
+            Arc::new(MemoryStore::default()),
+        )
     }
 
     #[test]
@@ -367,6 +447,7 @@ mod tests {
             [Event::toast(Level::Info, "Home Assistant settings saved")]
         );
         assert_eq!(rt.state().url.as_deref(), Some("http://ha:8123"));
+        assert_eq!(rt.state().token_storage, "keyring");
         pump(&mut rt, |r| {
             r.state().connected && r.state().entity_count == 2
         });
@@ -377,6 +458,27 @@ mod tests {
         assert!(rt.take_changed());
         assert!(!rt.take_changed(), "reading the flag resets it");
         assert!(rt.paths.ha_entities_file().exists(), "the list is cached");
+        let _ = std::fs::remove_dir_all(&rt.paths.data_dir);
+    }
+
+    #[test]
+    fn falling_back_to_file_warns_the_user() {
+        let http = Arc::new(FakeHttp::default());
+        let mut rt = HaRuntime::new(
+            CorePaths::at(dir("fallback")),
+            http,
+            false,
+            Arc::new(NoKeyring),
+        );
+        let events = rt.set_credentials("http://ha:8123", "tok").unwrap();
+        assert_eq!(
+            events,
+            [Event::toast(
+                Level::Warning,
+                "Home Assistant settings saved. No system keyring was available, so the token is stored in ha_config.json."
+            )]
+        );
+        assert_eq!(rt.state().token_storage, "file");
         let _ = std::fs::remove_dir_all(&rt.paths.data_dir);
     }
 
@@ -435,7 +537,13 @@ mod tests {
     fn a_failed_forced_reload_keeps_the_cached_list_and_says_so() {
         let http = Arc::new(FakeHttp::default());
         let paths = CorePaths::at(dir("cache"));
-        config::save(&paths, &Credentials::new("http://ha:8123", "tok")).unwrap();
+        let store = Arc::new(MemoryStore::default());
+        config::save(
+            &paths,
+            store.as_ref(),
+            &Credentials::new("http://ha:8123", "tok"),
+        )
+        .unwrap();
         entities::save_cache(
             &paths,
             "http://ha:8123",
@@ -443,7 +551,7 @@ mod tests {
         );
         http.route_fail("/api/states", HttpError::Timeout)
             .route("/api/", 200, "{}");
-        let mut rt = HaRuntime::new(paths, http.clone(), true);
+        let mut rt = HaRuntime::new(paths, http.clone(), true, store);
         assert_eq!(rt.state().entity_count, 2, "the cache is shown at once");
         assert_eq!(rt.state().entity_source, "cache");
         assert!(rt.reload(true).is_empty());
@@ -464,13 +572,19 @@ mod tests {
     fn a_plain_reload_does_nothing_while_a_list_is_known() {
         let http = Arc::new(FakeHttp::default());
         let paths = CorePaths::at(dir("plain"));
-        config::save(&paths, &Credentials::new("http://ha:8123", "tok")).unwrap();
+        let store = Arc::new(MemoryStore::default());
+        config::save(
+            &paths,
+            store.as_ref(),
+            &Credentials::new("http://ha:8123", "tok"),
+        )
+        .unwrap();
         entities::save_cache(
             &paths,
             "http://ha:8123",
             &entities::parse_states(STATES.as_bytes()).unwrap(),
         );
-        let mut rt = HaRuntime::new(paths, http.clone(), true);
+        let mut rt = HaRuntime::new(paths, http.clone(), true, store);
         assert!(rt.reload(false).is_empty());
         assert!(!rt.scan_inflight);
         assert!(http.seen().is_empty());
@@ -494,6 +608,80 @@ mod tests {
         rt.poll(Instant::now() + PING_EVERY + Duration::from_secs(1));
         pump(&mut rt, |r| !r.state().connected);
         assert_eq!(rt.state().message, "Server responded with HTTP 500");
+        let _ = std::fs::remove_dir_all(&rt.paths.data_dir);
+    }
+
+    #[test]
+    fn service_call_triggers_a_state_refresh_after_delay() {
+        let http = Arc::new(FakeHttp::default());
+        http.route("/api/services/light/toggle", 200, "[]")
+            .route("/api/states", 200, STATES);
+        let mut rt = runtime("after-call", &http);
+        rt.network = false;
+        rt.set_credentials("http://ha:8123", "tok").unwrap();
+        rt.state.connected = true;
+        rt.last_check = Some(Instant::now());
+        rt.network = true;
+
+        let mut live = rt.live();
+        assert!(
+            live.call_service("light", "toggle", "light.a", &serde_json::json!({}))
+                .ok
+        );
+
+        let now = Instant::now();
+        rt.poll(now);
+        assert!(
+            !rt.scan_inflight,
+            "should wait AFTER_CALL before refreshing"
+        );
+        rt.poll(now + AFTER_CALL);
+        assert!(
+            rt.scan_inflight,
+            "should spawn a scan once AFTER_CALL passes"
+        );
+        let events = pump(&mut rt, |r| !r.scan_inflight);
+        assert!(events.is_empty(), "quiet refresh never toasts");
+        assert_eq!(rt.state().entity_count, 2);
+        let _ = std::fs::remove_dir_all(&rt.paths.data_dir);
+    }
+
+    #[test]
+    fn connected_runtime_refreshes_states_every_fifteen_seconds() {
+        let http = Arc::new(FakeHttp::default());
+        http.route("/api/states", 200, STATES);
+        let mut rt = runtime("state-every", &http);
+        rt.network = false;
+        rt.set_credentials("http://ha:8123", "tok").unwrap();
+        let now = Instant::now();
+        rt.state.connected = true;
+        rt.last_check = Some(now);
+        rt.last_scan = Some(now);
+        rt.network = true;
+
+        rt.poll(now + Duration::from_secs(5));
+        assert!(!rt.scan_inflight, "too early for periodic refresh");
+        rt.poll(now + STATE_EVERY);
+        assert!(rt.scan_inflight, "periodic refresh should start");
+        pump(&mut rt, |r| !r.scan_inflight);
+        let _ = std::fs::remove_dir_all(&rt.paths.data_dir);
+    }
+
+    #[test]
+    fn disconnected_runtime_skips_state_refresh() {
+        let http = Arc::new(FakeHttp::default());
+        let mut rt = runtime("disconnected", &http);
+        rt.network = false;
+        rt.set_credentials("http://ha:8123", "tok").unwrap();
+        let now = Instant::now();
+        rt.state.connected = false;
+        rt.last_check = Some(now);
+        rt.last_scan = Some(now);
+        rt.refresh_flag.store(true, Ordering::Release);
+        rt.network = true;
+
+        rt.poll(now + STATE_EVERY + Duration::from_secs(5));
+        assert!(!rt.scan_inflight);
         let _ = std::fs::remove_dir_all(&rt.paths.data_dir);
     }
 }

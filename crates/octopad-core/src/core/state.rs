@@ -185,7 +185,12 @@ impl AppState {
         let mode_index =
             (config.active_mode_index as usize).min(config.modes.len().saturating_sub(1)) as u8;
 
-        let ha_rt = HaRuntime::new(paths.clone(), Arc::new(UreqHttp), false);
+        let ha_rt = HaRuntime::new(
+            paths.clone(),
+            Arc::new(UreqHttp),
+            false,
+            crate::ha::config::default_store(),
+        );
         let update_rt = UpdateRuntime::new(
             paths.clone(),
             Arc::new(UreqHttp),

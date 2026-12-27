@@ -5,11 +5,12 @@
 //! widget state: one text input per (trigger, row, field).
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::config::{MEDIA_KEYS, SYSTEM_ACTION_PRESETS};
+use octopad_core::ha::service_fields::{self, FieldType, ServiceField};
 use octopad_core::platform::keys::key_from_press;
 use octopad_core::snapshot::{AppEntry, HaEntity};
 use octopad_core::{Action, Command, Level, Trigger};
@@ -377,6 +378,102 @@ impl OctoPadApp {
         Input::new(&input).into_any_element()
     }
 
+    fn data_field(
+        &self,
+        at: (Trigger, usize),
+        field: &'static ServiceField,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<String>) {
+        let (trigger, index) = at;
+        let key = format!("{}:{index}:data:{}", trigger.as_str(), field.key);
+        let existing = self.field_inputs.borrow().get(&key).cloned();
+        let input = match existing {
+            Some(input) => input,
+            None => {
+                let input = cx.new(|cx| InputState::new(window, cx));
+                let subscription =
+                    cx.subscribe(&input, move |app, input, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            let text = input.read(cx).value().to_string();
+                            if let Ok(encoded) = service_fields::encode(field, &text) {
+                                app.edit_action(trigger, index, |action| {
+                                    service_fields::set_data(action, field.key, encoded);
+                                    true
+                                });
+                            }
+                        }
+                    });
+                self.field_subs.borrow_mut().push(subscription);
+                self.field_inputs.borrow_mut().insert(key, input.clone());
+                input
+            }
+        };
+        let typing = input.read(cx).focus_handle(cx).is_focused(window);
+        if !typing && input.read(cx).value().as_ref() != value {
+            input.update(cx, |state, cx| {
+                state.set_value(value.to_string(), window, cx)
+            });
+        }
+        let current = input.read(cx).value().to_string();
+        let error = service_fields::encode(field, &current).err();
+        (Input::new(&input).into_any_element(), error)
+    }
+
+    fn data_json_field(
+        &self,
+        at: (Trigger, usize),
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<String>) {
+        let (trigger, index) = at;
+        let key = format!("{}:{index}:data-json", trigger.as_str());
+        let existing = self.field_textareas.borrow().get(&key).cloned();
+        let input = match existing {
+            Some(input) => input,
+            None => {
+                let input = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .auto_grow(3, 10)
+                        .placeholder(r#"{"brightness_pct": 40}"#)
+                });
+                let subscription =
+                    cx.subscribe(&input, move |app, input, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            let text = input.read(cx).value().to_string();
+                            if let Ok(parsed) = service_fields::parse_data_text(&text) {
+                                app.edit_action(trigger, index, |action| {
+                                    match parsed {
+                                        Some(map) if !map.is_empty() => {
+                                            action.fields.insert("data".into(), Value::Object(map));
+                                        }
+                                        _ => {
+                                            action.fields.remove("data");
+                                        }
+                                    }
+                                    true
+                                });
+                            }
+                        }
+                    });
+                self.field_subs.borrow_mut().push(subscription);
+                self.field_textareas.borrow_mut().insert(key, input.clone());
+                input
+            }
+        };
+        let typing = input.read(cx).focus_handle(cx).is_focused(window);
+        if !typing && input.read(cx).value().as_ref() != value {
+            input.update(cx, |state, cx| {
+                state.set_value(value.to_string(), window, cx)
+            });
+        }
+        let current = input.read(cx).value().to_string();
+        let error = service_fields::parse_data_text(&current).err();
+        (Textarea::new(&input).into_any_element(), error)
+    }
+
     /// The Home Assistant service form: pick an entity, then a service.
     fn home_assistant_form(
         &self,
@@ -428,6 +525,7 @@ impl OctoPadApp {
                             action
                                 .fields
                                 .insert("friendlyName".into(), json!(picked.friendly_name));
+                            action.fields.remove("data");
                             true
                         });
                         cx.notify();
@@ -495,11 +593,100 @@ impl OctoPadApp {
                     (trigger, index),
                     cx,
                     move |action| {
+                        let changed = action.str_field("service") != name;
                         action.fields.insert("service".into(), json!(name));
+                        if changed {
+                            action.fields.remove("data");
+                        }
                         true
                     },
                 )
             }));
+        let domain = service_fields::action_domain(action);
+        let service_def_fields = service_fields::fields_for(&domain, &service);
+        let data_obj = action.fields.get("data").and_then(Value::as_object);
+        let mut param_rows: Vec<AnyElement> = Vec::new();
+        for field in service_def_fields {
+            let label = if field.required {
+                format!("{} (needed)", field.label)
+            } else {
+                field.label.to_string()
+            };
+            let current_val = data_obj.and_then(|map| map.get(field.key));
+            let display_val = current_val
+                .map(|v| service_fields::display(field, v))
+                .unwrap_or_default();
+            match field.kind {
+                FieldType::Bool => {
+                    let row =
+                        h_flex()
+                            .gap_1()
+                            .flex_wrap()
+                            .children(["true", "false"].into_iter().map(|opt| {
+                                let active = display_val == opt;
+                                let bool_val = opt == "true";
+                                self.chip(
+                                    id(&format!("data-{}-{opt}", field.key)),
+                                    opt,
+                                    active,
+                                    (trigger, index),
+                                    cx,
+                                    move |action| {
+                                        let next =
+                                            if active { None } else { Some(json!(bool_val)) };
+                                        service_fields::set_data(action, field.key, next);
+                                        true
+                                    },
+                                )
+                            }));
+                    param_rows.push(self.field_row(label, row, cx));
+                }
+                FieldType::Choice(choices) => {
+                    let row = h_flex()
+                        .gap_1()
+                        .flex_wrap()
+                        .children(choices.iter().map(|opt| {
+                            let opt = *opt;
+                            let active = display_val == opt;
+                            self.chip(
+                                id(&format!("data-{}-{opt}", field.key)),
+                                opt,
+                                active,
+                                (trigger, index),
+                                cx,
+                                move |action| {
+                                    let next = if active { None } else { Some(json!(opt)) };
+                                    service_fields::set_data(action, field.key, next);
+                                    true
+                                },
+                            )
+                        }));
+                    param_rows.push(self.field_row(label, row, cx));
+                }
+                FieldType::Text
+                | FieldType::Integer { .. }
+                | FieldType::Number { .. }
+                | FieldType::Rgb => {
+                    let (input, err) =
+                        self.data_field((trigger, index), field, &display_val, window, cx);
+                    let mut content = v_flex().gap_1().child(input);
+                    if let Some(msg) = err {
+                        content =
+                            content.child(div().text_xs().text_color(p.color(p.warn)).child(msg));
+                    }
+                    param_rows.push(self.field_row(label, content, cx));
+                }
+            }
+        }
+        let missing = service_fields::missing_required(action, &domain, &service);
+        let missing_note = (!missing.is_empty()).then(|| {
+            div()
+                .text_xs()
+                .text_color(p.color(p.warn))
+                .child(format!("Home Assistant needs: {}", missing.join(", ")))
+        });
+        let json_text = service_fields::data_text(action);
+        let (json_input, json_err) = self.data_json_field((trigger, index), &json_text, window, cx);
         let entity_field = self.text_field(
             (trigger, index),
             "entityId",
@@ -516,7 +703,11 @@ impl OctoPadApp {
             window,
             cx,
         );
-        v_flex()
+        let mut json_col = v_flex().gap_1().child(json_input);
+        if let Some(msg) = json_err {
+            json_col = json_col.child(div().text_xs().text_color(p.color(p.warn)).child(msg));
+        }
+        let mut form = v_flex()
             .gap_2()
             .child(div().text_sm().text_color(p.text()).child(current))
             .child(self.field_row("Find an entity", Input::new(&self.ha_filter), cx))
@@ -536,10 +727,20 @@ impl OctoPadApp {
                     .child(reload),
             )
             .child(self.field_row("Service", service_chips, cx))
-            .child(h_flex().child(self.advanced_toggle(id("advanced"), cx)))
+            .when(!param_rows.is_empty(), |form| {
+                form.children(param_rows).child(note(
+                    &p,
+                    "Fields are sent with the service call. Changing the service clears them.",
+                ))
+            });
+        if let Some(warning) = missing_note {
+            form = form.child(warning);
+        }
+        form.child(h_flex().child(self.advanced_toggle(id("advanced"), cx)))
             .when(self.advanced, |form| {
                 form.child(self.field_row("Entity id (manual)", entity_field, cx))
                     .child(self.field_row("Service (manual)", service_field, cx))
+                    .child(self.field_row("Service data (JSON)", json_col, cx))
             })
             .into_any_element()
     }
@@ -562,14 +763,14 @@ impl OctoPadApp {
 
     fn field_row(
         &self,
-        label: &'static str,
+        label: impl Into<SharedString>,
         field: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette(cx);
         v_flex()
             .gap_1()
-            .child(div().text_xs().text_color(p.muted()).child(label))
+            .child(div().text_xs().text_color(p.muted()).child(label.into()))
             .child(field)
             .into_any_element()
     }
@@ -693,7 +894,7 @@ impl OctoPadApp {
                                     .into_any_element()
                                 }),
                         );
-                        self.field_row(category, chips, cx).into_any_element()
+                        self.field_row(*category, chips, cx).into_any_element()
                     }))
                     .into_any_element()
             }
@@ -1076,6 +1277,7 @@ mod tests {
             icon: None,
             services: vec!["toggle".into(), "turn_on".into()],
             default_service: "toggle".into(),
+            detail: None,
         }
     }
 

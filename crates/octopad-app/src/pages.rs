@@ -290,6 +290,30 @@ impl OctoPadApp {
             }))
     }
 
+    fn ha_status(
+        &self,
+        button: &octopad_core::config::Button,
+    ) -> Option<(String, octopad_core::ha::entities::HaTone)> {
+        if !self.snapshot.ha.configured {
+            return None;
+        }
+        let action = button.first_action()?;
+        if !matches!(action.kind.as_str(), "home_assistant" | "ha_service") {
+            return None;
+        }
+        let entity_id = match action.str_field("entityId") {
+            "" => action.str_field("entity_id"),
+            id => id,
+        };
+        if entity_id.is_empty() {
+            return None;
+        }
+        let entity = self.snapshot.ha.entity(entity_id)?;
+        let status = octopad_core::ha::entities::status_text(entity)?;
+        let tone = octopad_core::ha::entities::tone(entity);
+        Some((status, tone))
+    }
+
     fn key_card(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
         let selected = self.snapshot.selected_button as usize == index;
@@ -304,15 +328,23 @@ impl OctoPadApp {
 
         // B1 is the pad's own key: its stored label and action are not what it
         // does, so name it as the inspector does.
-        let (label, summary) = if index == octopad_core::config::RESERVED_BUTTON {
-            ("Pad control".to_string(), "Layer and host".to_string())
+        let (label, summary, ha_status) = if index == octopad_core::config::RESERVED_BUTTON {
+            (
+                "Pad control".to_string(),
+                "Layer and host".to_string(),
+                None,
+            )
         } else {
             (
                 button.label.clone(),
                 action_summary(&button.first_action().unwrap_or_else(Action::none)),
+                self.ha_status(&button),
             )
         };
-        let tip = format!("{label}\n{summary}");
+        let tip = match &ha_status {
+            Some((status, _)) => format!("{label}\n{summary}\n{status}"),
+            None => format!("{label}\n{summary}"),
+        };
         let movable = index != octopad_core::config::RESERVED_BUTTON;
         let dragged = DraggedKey {
             index: index as u8,
@@ -354,7 +386,38 @@ impl OctoPadApp {
             });
         }
 
-        v_flex()
+        let has_ha_status = ha_status.is_some();
+        let status_row = ha_status.map(|(status, tone)| {
+            let dot_color = if !self.snapshot.ha.connected {
+                rgb(0x9a9ba6)
+            } else {
+                match tone {
+                    octopad_core::ha::entities::HaTone::Active => p.color(p.ok),
+                    octopad_core::ha::entities::HaTone::Inactive => rgb(0x9a9ba6),
+                    octopad_core::ha::entities::HaTone::Unavailable => p.color(p.err),
+                }
+            };
+            h_flex()
+                .mt_auto()
+                .gap_1p5()
+                .items_center()
+                .child(
+                    div()
+                        .size(px(8.))
+                        .rounded_full()
+                        .bg(dot_color)
+                        .flex_shrink_0(),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0x555a68))
+                        .line_clamp(1)
+                        .child(status),
+                )
+        });
+
+        let mut card = v_flex()
             .id(("key", index))
             .relative()
             .flex_1()
@@ -489,7 +552,7 @@ impl OctoPadApp {
                 div()
                     .text_xs()
                     .text_color(rgb(0x555a68))
-                    .line_clamp(2)
+                    .line_clamp(if has_ha_status { 1 } else { 2 })
                     .child(summary.clone()),
             )
             .context_menu(move |menu, _, cx| {
@@ -497,7 +560,11 @@ impl OctoPadApp {
                     return menu.label("B1 belongs to the pad");
                 }
                 Self::key_menu(menu, &entity, index as u8, cx)
-            })
+            });
+        if let Some(row) = status_row {
+            card = card.child(row);
+        }
+        card
     }
 
     /// Right click on a key: copy it, paste over it, empty it.
@@ -2071,7 +2138,17 @@ impl OctoPadApp {
                 .child(div().text_sm().child("Home Assistant"))
                 .child(muted_text(
                     &p,
-                    "The token is stored in ha_config.json only, never in the profile.",
+                    match self.snapshot.ha.token_storage.as_str() {
+                        "keyring" => {
+                            "The token is kept in the system keyring (Windows Credential Manager or Secret Service), not in any file."
+                        }
+                        "file" => {
+                            "No system keyring was available, so the token is stored in plain text in ha_config.json."
+                        }
+                        _ => {
+                            "The token goes to the system keyring when one is available, otherwise to ha_config.json."
+                        }
+                    },
                 ))
                 .child(
                     h_flex()

@@ -113,6 +113,13 @@ they will fight over `COMx`.
 - [ ] A chained action runs in order, with `delay` honoured.
 - [ ] A refused action (e.g. HA unconfigured) reports a failure, not silence.
 
+### Home Assistant
+
+- [ ] Windows Credential Manager stores the HA token when saving credentials; `ha_config.json` contains `"token": ""` and `"tokenStorage": "keyring"`.
+- [ ] Linux with GNOME Keyring / Secret Service stores the HA token and migrates a legacy plain-text `ha_config.json` on startup.
+- [ ] Without a running Secret Service daemon, saving falls back to plain-text `ha_config.json` (mode `0600`) and shows a warning toast.
+- [ ] Live entity states update on key cards within 15 seconds and shortly after triggering an HA action.
+
 ### Updates (M5)
 
 - [ ] Feed signature verified; a tampered manifest is refused.

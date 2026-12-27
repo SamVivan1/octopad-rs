@@ -10,3 +10,4 @@ pub mod entities;
 pub mod http;
 pub mod live;
 pub mod runtime;
+pub mod service_fields;

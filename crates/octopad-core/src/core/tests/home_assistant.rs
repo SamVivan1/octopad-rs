@@ -5,11 +5,17 @@ use crate::command::Command;
 use crate::config::Action;
 use crate::core::*;
 use crate::event::Level;
+use crate::ha::config::MemoryStore;
 use crate::ha::http::fake::FakeHttp;
 use crate::ha::runtime::HaRuntime;
 
 fn with_fake(state: &mut AppState, http: &Arc<FakeHttp>) {
-    state.ha_rt = HaRuntime::new(state.paths.clone(), http.clone(), true);
+    state.ha_rt = HaRuntime::new(
+        state.paths.clone(),
+        http.clone(),
+        true,
+        Arc::new(MemoryStore::default()),
+    );
 }
 
 #[test]
@@ -37,9 +43,10 @@ fn saved_credentials_show_in_the_snapshot_but_never_the_token() {
     );
     let saved = std::fs::read_to_string(state.paths.ha_config_file()).unwrap();
     assert!(
-        saved.contains("very-secret-token"),
-        "it is only in ha_config.json"
+        !saved.contains("very-secret-token"),
+        "the token is kept in the keyring, not ha_config.json"
     );
+    assert_eq!(snapshot.ha.token_storage, "keyring");
     let config_json = std::fs::read_to_string(state.paths.config_file()).unwrap_or_default();
     assert!(!config_json.contains("very-secret-token"));
 }

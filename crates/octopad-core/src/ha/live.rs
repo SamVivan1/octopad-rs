@@ -1,5 +1,6 @@
 //! The real [`HomeAssistant`] the action runner uses.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use super::client;
@@ -14,6 +15,7 @@ pub type SharedCredentials = Arc<RwLock<Option<Credentials>>>;
 pub struct LiveHomeAssistant {
     pub http: Arc<dyn Http>,
     pub credentials: SharedCredentials,
+    pub refresh: Arc<AtomicBool>,
 }
 
 impl LiveHomeAssistant {
@@ -38,14 +40,18 @@ impl HomeAssistant for LiveHomeAssistant {
         data: &serde_json::Value,
     ) -> ActionResult {
         let creds = self.current();
-        client::call_service(
+        let result = client::call_service(
             self.http.as_ref(),
             creds.as_ref(),
             domain,
             service,
             entity_id,
             data,
-        )
+        );
+        if result.ok {
+            self.refresh.store(true, Ordering::Release);
+        }
+        result
     }
 }
 
@@ -123,9 +129,11 @@ mod tests {
         http.reply(200, "[]").reply(200, "");
         let credentials: SharedCredentials =
             Arc::new(RwLock::new(Some(Credentials::new("http://ha:8123", "tok"))));
+        let refresh = Arc::new(AtomicBool::new(false));
         let mut ha = LiveHomeAssistant {
             http: http.clone(),
             credentials: credentials.clone(),
+            refresh: refresh.clone(),
         };
         let (mut system, mut pad) = (NoSystem, NoPad);
         let sleep = |_| {};
@@ -143,6 +151,7 @@ mod tests {
             result,
             ActionResult::ok("Service light.turn_off executed successfully")
         );
+        assert!(refresh.load(Ordering::Acquire));
         let hook = Action::new("ha_webhook")
             .with("url", serde_json::json!("http://ha:8123/api/webhook/x"));
         assert_eq!(
@@ -164,6 +173,7 @@ mod tests {
         let mut ha = LiveHomeAssistant {
             http: http.clone(),
             credentials: credentials.clone(),
+            refresh: Arc::default(),
         };
         let empty = serde_json::json!({});
         assert_eq!(

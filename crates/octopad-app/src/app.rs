@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarMenu, SidebarMenuItem};
@@ -229,6 +229,8 @@ pub struct OctoPadApp {
     pub(crate) focus: FocusHandle,
     /// One text input per (trigger, row, field) of the open action forms.
     pub(crate) field_inputs: RefCell<HashMap<String, Entity<InputState>>>,
+    /// One multi-line input per (trigger, row, field) of the open action forms.
+    pub(crate) field_textareas: RefCell<HashMap<String, Entity<TextareaState>>>,
     pub(crate) field_subs: RefCell<Vec<Subscription>>,
     /// Console command box, its history (oldest first) and the recall cursor.
     pub(crate) command_input: Entity<InputState>,
@@ -352,6 +354,7 @@ impl OctoPadApp {
             wanted: None,
             focus: cx.focus_handle(),
             field_inputs: RefCell::new(HashMap::new()),
+            field_textareas: RefCell::new(HashMap::new()),
             field_subs: RefCell::new(Vec::new()),
             command_input: widgets.command_input,
             ha_url_input: widgets.ha_url_input,
@@ -466,6 +469,7 @@ impl OctoPadApp {
         // Filled again from the snapshot when the forms render.
         self.field_subs.borrow_mut().clear();
         self.field_inputs.borrow_mut().clear();
+        self.field_textareas.borrow_mut().clear();
         self.window_title.clear();
         self.prompt_shown = false;
 
@@ -1006,6 +1010,7 @@ impl OctoPadApp {
         // must not carry over to another key.
         self.field_subs.borrow_mut().clear();
         self.field_inputs.borrow_mut().clear();
+        self.field_textareas.borrow_mut().clear();
         if before.is_some_and(|before| before != button) {
             window.focus(&self.focus, cx);
         }

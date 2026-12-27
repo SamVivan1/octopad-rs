@@ -106,6 +106,12 @@ The Rust app reads and writes the same `config.json` as the Python apps
   machine-local `ui.json`, because each computer points at the other's video
   port. Linux uses `ddcutil` with a cached `--bus`; Windows calls native Win32
   `dxva2`.
+- **Deliberate difference (`ha_config.json` keyring migration).** When a system
+  keyring is available, the Home Assistant token is stored in the OS keyring
+  (Windows Credential Manager / Linux Secret Service) and `ha_config.json`
+  writes `{"url": "...", "token": "", "tokenStorage": "keyring"}`. The older
+  Python app treats an empty `token` as not configured. When no keyring is
+  available, the app falls back to the plain-text `{"url", "token"}` shape.
 
 Files live in `%APPDATA%\OctoPad` (`CorePaths::shared()`); tests use
 `CoreOptions::at(tempdir)` so they never touch the user's data. Writes are
