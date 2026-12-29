@@ -11,6 +11,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use super::{Executor, HomeAssistant, PadControl, SystemActions};
 use crate::config::{Action, ModeId};
 use crate::event::{Direction, Event, HudKind};
+use crate::ha::http::Http;
 
 /// What one press runs.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,12 +38,13 @@ impl ActionRunner {
         system: Box<dyn SystemActions>,
         pad: Box<dyn PadControl + Send>,
         home_assistant: Box<dyn HomeAssistant + Send>,
+        http: Arc<dyn Http>,
         report: Report,
     ) -> std::io::Result<Self> {
         let (jobs, queue) = unbounded();
         let thread = std::thread::Builder::new()
             .name("octopad-actions".into())
-            .spawn(move || run(queue, system, pad, home_assistant, report))?;
+            .spawn(move || run(queue, system, pad, home_assistant, http, report))?;
         Ok(Self {
             jobs: Some(jobs),
             thread: Some(thread),
@@ -73,6 +75,7 @@ fn run(
     mut system: Box<dyn SystemActions>,
     mut pad: Box<dyn PadControl + Send>,
     mut home_assistant: Box<dyn HomeAssistant + Send>,
+    http: Arc<dyn Http>,
     report: Report,
 ) {
     let sleep = |duration: Duration| std::thread::sleep(duration);
@@ -81,6 +84,7 @@ fn run(
             system: system.as_mut(),
             pad: pad.as_mut(),
             home_assistant: home_assistant.as_mut(),
+            http: http.as_ref(),
             sleep: &sleep,
         };
         let label = job.label.clone();
@@ -132,9 +136,11 @@ fn run(
                 step.kind.as_str(),
                 "mode_toggle" | "delay" | "none" | "host_switch"
             ) {
-                // Never echo typed text (e.g. passwords) in the on-screen HUD.
+                // Never echo typed/pasted text (e.g. passwords or snippets) in the on-screen HUD.
                 let detail = if step.kind == "text" {
                     "Text typed".to_string()
+                } else if step.kind == "clipboard_paste" {
+                    "Text pasted".to_string()
                 } else {
                     step.result.message.clone()
                 };
@@ -194,6 +200,7 @@ mod tests {
             Box::new(UnsupportedPlatform),
             Box::new(NoPad),
             Box::new(HomeAssistantNotReady),
+            Arc::new(crate::ha::http::NoHttp),
             report,
         )
         .unwrap();
@@ -267,8 +274,14 @@ mod tests {
             fn screenshot(&mut self) -> ActionResult {
                 ActionResult::ok("Screenshot")
             }
-            fn launch(&mut self, _: &str) -> ActionResult {
+            fn launch(&mut self, _: &str, _: &str, _: bool) -> ActionResult {
                 ActionResult::ok("Launched")
+            }
+            fn open_url(&mut self, _: &str) -> ActionResult {
+                ActionResult::ok("Opened link")
+            }
+            fn paste_text(&mut self, text: &str, _: bool, _: bool, _: bool) -> ActionResult {
+                ActionResult::ok(format!("Pasted {text}"))
             }
             fn switch_output(&mut self, _: &str) -> ActionResult {
                 ActionResult::ok("Switched")
@@ -285,6 +298,15 @@ mod tests {
             fn set_monitor_input(&mut self, _: Option<&str>, _: u8) -> ActionResult {
                 ActionResult::ok("Monitor switched")
             }
+            fn adjust_monitor_vcp(
+                &mut self,
+                _: Option<&str>,
+                _: bool,
+                _: crate::platform::monitor::MonitorFeature,
+                _: &crate::platform::monitor::MonitorVcpMode,
+            ) -> ActionResult {
+                ActionResult::ok("Brightness: 50%")
+            }
             fn script(&mut self, _: &str) -> ActionResult {
                 ActionResult::ok("Script started")
             }
@@ -295,6 +317,7 @@ mod tests {
             Box::new(FakeSys),
             Box::new(NoPad),
             Box::new(HomeAssistantNotReady),
+            Arc::new(crate::ha::http::NoHttp),
             report,
         )
         .unwrap();
@@ -306,10 +329,11 @@ mod tests {
                 Action::new("delay").with("seconds", 0),
                 Action::new("mode_toggle"),
                 Action::new("text").with("text", "super-secret-password"),
+                Action::new("clipboard_paste").with("text", "secret-clipboard-snippet"),
                 Action::new("system_action").with("presetId", "mic_toggle_mute"),
             ],
         }));
-        let events = wait_for(&seen, 6);
+        let events = wait_for(&seen, 8);
         let huds: Vec<Event> = events
             .into_iter()
             .filter(|e| matches!(e, Event::Hud { .. }))
@@ -323,6 +347,13 @@ mod tests {
                     "Text typed",
                     Some(ModeId::Desktop),
                     Some("text".into()),
+                ),
+                Event::hud_with_action(
+                    HudKind::Action,
+                    "B3",
+                    "Text pasted",
+                    Some(ModeId::Desktop),
+                    Some("clipboard_paste".into()),
                 ),
                 Event::hud_with_action(
                     HudKind::Action,
@@ -342,6 +373,7 @@ mod tests {
             Box::new(UnsupportedPlatform),
             Box::new(NoPad),
             Box::new(HomeAssistantNotReady),
+            Arc::new(crate::ha::http::NoHttp),
             report,
         )
         .unwrap();

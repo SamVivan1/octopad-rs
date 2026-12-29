@@ -7,7 +7,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::actions::{ActionResult, MonitorInfo, MonitorInputOption};
-use crate::platform::monitor::{format_vcp_code, standard_input_label};
+use crate::platform::monitor::{
+    MonitorFeature, MonitorVcpMode, VcpContinuous, clamp_step_percent, format_vcp_code,
+    next_preset_percent, standard_input_label,
+};
 
 use super::proc::{Output, Runner};
 
@@ -356,6 +359,229 @@ pub fn set_input<R: Runner>(
     }
 }
 
+/// Parse a continuous VCP value (`0x10` brightness, `0x12` contrast) from
+/// `ddcutil getvcp` output like
+/// `"VCP code 0x10 (Brightness): current value =    75, max value =   100"`.
+pub fn parse_getvcp_continuous(stdout: &str) -> Option<VcpContinuous> {
+    let lower = stdout.to_ascii_lowercase();
+    let cur_pos = lower.find("current value =")?;
+    let cur_str = lower[cur_pos + "current value =".len()..].trim_start();
+    let current: u16 = cur_str
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()?;
+    let max = lower
+        .find("max value =")
+        .and_then(|pos| {
+            let max_str = lower[pos + "max value =".len()..].trim_start();
+            max_str
+                .chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u16>()
+                .ok()
+        })
+        .unwrap_or(100);
+    Some(VcpContinuous { current, max })
+}
+
+fn read_continuous_on_bus<R: Runner>(
+    runner: &R,
+    bus: u8,
+    feature: MonitorFeature,
+) -> Option<VcpContinuous> {
+    let bus_arg = bus.to_string();
+    let vcp_arg = format!("{:02x}", feature.vcp_code());
+    let out = runner
+        .run(&[
+            "ddcutil",
+            "--bus",
+            &bus_arg,
+            "--sleep-multiplier",
+            "0.1",
+            "getvcp",
+            &vcp_arg,
+        ])
+        .ok()?;
+    out.ok
+        .then(|| parse_getvcp_continuous(&out.stdout))
+        .flatten()
+}
+
+fn run_setvcp_continuous<R: Runner>(
+    runner: &R,
+    bus: u8,
+    feature: MonitorFeature,
+    raw: u16,
+) -> Result<Output, String> {
+    let bus_arg = bus.to_string();
+    let vcp_arg = format!("{:02x}", feature.vcp_code());
+    let val_arg = raw.to_string();
+    runner.run(&[
+        "ddcutil",
+        "--bus",
+        &bus_arg,
+        "--noverify",
+        "--sleep-multiplier",
+        "0.1",
+        "setvcp",
+        &vcp_arg,
+        &val_arg,
+    ])
+}
+
+fn resolve_buses<R: Runner>(
+    runner: &R,
+    cache: &BusCache,
+    monitor_id: Option<&str>,
+    all_monitors: bool,
+) -> (Vec<u8>, bool) {
+    if all_monitors {
+        let cached: Vec<u8> = {
+            let guard = cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut list: Vec<u8> = guard.values().copied().collect();
+            list.sort_unstable();
+            list
+        };
+        if !cached.is_empty() {
+            return (cached, true);
+        }
+        let detected = detect(runner, cache);
+        let mut buses: Vec<u8> = detected.into_iter().map(|m| m.bus).collect();
+        buses.sort_unstable();
+        return (buses, false);
+    }
+    match resolve_bus(runner, cache, monitor_id) {
+        Some((bus, from_cache)) => (vec![bus], from_cache),
+        None => (Vec::new(), false),
+    }
+}
+
+fn apply_continuous_to_bus<R: Runner>(
+    runner: &R,
+    bus: u8,
+    feature: MonitorFeature,
+    mode: &MonitorVcpMode,
+    shared_cycle_target: Option<u8>,
+) -> Result<u8, String> {
+    let (current, max) = match (mode, shared_cycle_target) {
+        (MonitorVcpMode::Set(_), _) | (MonitorVcpMode::Cycle(_), Some(_)) => {
+            let info = read_continuous_on_bus(runner, bus, feature);
+            (
+                info.map(VcpContinuous::percent),
+                info.map_or(100, |v| v.max),
+            )
+        }
+        _ => {
+            let Some(info) = read_continuous_on_bus(runner, bus, feature) else {
+                return Err("Could not read current monitor level".into());
+            };
+            (Some(info.percent()), info.max)
+        }
+    };
+    let target_pct = match mode {
+        MonitorVcpMode::Step(delta) => clamp_step_percent(current.unwrap_or(50), *delta),
+        MonitorVcpMode::Set(value) => (*value).min(100),
+        MonitorVcpMode::Cycle(presets) => match shared_cycle_target {
+            Some(pct) => pct,
+            None => next_preset_percent(presets, current).unwrap_or(50),
+        },
+    };
+    let raw = VcpContinuous::raw_for_percent(target_pct, max);
+    match run_setvcp_continuous(runner, bus, feature, raw) {
+        Ok(out) if out.ok => Ok(target_pct),
+        Ok(out) => Err(out.detail),
+        Err(err) => Err(err),
+    }
+}
+
+pub fn adjust_vcp<R: Runner>(
+    runner: &R,
+    cache: &BusCache,
+    monitor_id: Option<&str>,
+    all_monitors: bool,
+    feature: MonitorFeature,
+    mode: &MonitorVcpMode,
+) -> ActionResult {
+    if !runner.has("ddcutil") {
+        return ActionResult::fail(MISSING_DDCUTIL);
+    }
+    let (buses, from_cache) = resolve_buses(runner, cache, monitor_id, all_monitors);
+    if buses.is_empty() {
+        return ActionResult::fail(NO_MONITOR);
+    }
+
+    let attempt = |buses: &[u8]| -> (usize, Option<u8>, Option<String>) {
+        let shared_cycle_target = match mode {
+            MonitorVcpMode::Cycle(presets) if buses.len() > 1 => {
+                let first_pct =
+                    read_continuous_on_bus(runner, buses[0], feature).map(VcpContinuous::percent);
+                next_preset_percent(presets, first_pct)
+            }
+            _ => None,
+        };
+        let mut ok_count = 0usize;
+        let mut last_pct = None;
+        let mut last_err = None;
+        for &bus in buses {
+            match apply_continuous_to_bus(runner, bus, feature, mode, shared_cycle_target) {
+                Ok(pct) => {
+                    ok_count += 1;
+                    last_pct = Some(pct);
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                }
+            }
+        }
+        (ok_count, last_pct, last_err)
+    };
+
+    let (ok_count, last_pct, last_err) = attempt(&buses);
+    if ok_count > 0 {
+        let pct = last_pct.unwrap_or(0);
+        return if all_monitors && ok_count > 1 {
+            ActionResult::ok(format!("{}: {pct}% ({ok_count} monitors)", feature.label()))
+        } else {
+            ActionResult::ok(format!("{}: {pct}%", feature.label()))
+        };
+    }
+
+    if from_cache {
+        cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        let (fresh_buses, _) = resolve_buses(runner, cache, monitor_id, all_monitors);
+        if !fresh_buses.is_empty() {
+            let (ok_count, last_pct, last_err) = attempt(&fresh_buses);
+            if ok_count > 0 {
+                let pct = last_pct.unwrap_or(0);
+                return if all_monitors && ok_count > 1 {
+                    ActionResult::ok(format!("{}: {pct}% ({ok_count} monitors)", feature.label()))
+                } else {
+                    ActionResult::ok(format!("{}: {pct}%", feature.label()))
+                };
+            }
+            return ActionResult::fail(format!(
+                "Failed to adjust {}: {}",
+                feature.label().to_ascii_lowercase(),
+                last_err.unwrap_or_else(|| "unknown error".into())
+            ));
+        }
+    }
+
+    ActionResult::fail(format!(
+        "Failed to adjust {}: {}",
+        feature.label().to_ascii_lowercase(),
+        last_err.unwrap_or_else(|| "unknown error".into())
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -444,6 +670,11 @@ MCCS version: 2.2
             let line = argv.join(" ");
             self.ran.lock().unwrap().push(line.clone());
             self.answers.get(&line).cloned().unwrap_or_else(|| ok(""))
+        }
+
+        fn run_stdin_detached(&self, argv: &[&str], _input: &str) -> Result<(), String> {
+            self.ran.lock().unwrap().push(argv.join(" "));
+            Ok(())
         }
 
         fn spawn(&self, _: &[&str]) -> Result<(), String> {
@@ -557,5 +788,105 @@ MCCS version: 2.2
         assert!(!result.ok);
         assert!(result.message.contains("ddcutil"));
         assert!(list_monitors(&&runner, &cache).is_empty());
+    }
+
+    #[test]
+    fn adjust_vcp_supports_step_set_cycle_and_non_100_max() {
+        assert_eq!(
+            parse_getvcp_continuous(
+                "VCP code 0x10 (Brightness                    ): current value =    50, max value =   200"
+            ),
+            Some(VcpContinuous {
+                current: 50,
+                max: 200
+            })
+        );
+
+        let runner = FakeRunner::new(true)
+            .answer("ddcutil detect --brief", ok(SAMPLE_DETECT))
+            .answer(
+                "ddcutil --bus 5 --sleep-multiplier 0.1 getvcp 10",
+                ok("VCP code 0x10 (Brightness): current value = 100, max value = 200"),
+            )
+            .answer(
+                "ddcutil --bus 5 --noverify --sleep-multiplier 0.1 setvcp 10 120",
+                ok(""),
+            );
+        let cache = BusCache::default();
+        // Step +10% on 50% (100/200) -> 60% (120/200)
+        let res = adjust_vcp(
+            &&runner,
+            &cache,
+            None,
+            false,
+            MonitorFeature::Brightness,
+            &MonitorVcpMode::Step(10),
+        );
+        assert_eq!(res, ActionResult::ok("Brightness: 60%"));
+
+        // Set 80% -> 160/200
+        let res = adjust_vcp(
+            &&runner,
+            &cache,
+            Some("GBT:GS27FA"),
+            false,
+            MonitorFeature::Brightness,
+            &MonitorVcpMode::Set(80),
+        );
+        assert_eq!(res, ActionResult::ok("Brightness: 80%"));
+
+        // Cycle [20, 50, 80] when current is 50% -> 80%
+        let res = adjust_vcp(
+            &&runner,
+            &cache,
+            Some("GBT:GS27FA"),
+            false,
+            MonitorFeature::Brightness,
+            &MonitorVcpMode::Cycle(vec![20, 50, 80]),
+        );
+        assert_eq!(res, ActionResult::ok("Brightness: 80%"));
+        assert!(runner.ran().contains(
+            &"ddcutil --bus 5 --noverify --sleep-multiplier 0.1 setvcp 10 160".to_string()
+        ));
+    }
+
+    #[test]
+    fn adjust_vcp_all_monitors_syncs_cycle_and_retries_stale_cache() {
+        let two_detect = "\
+Display 1
+   I2C bus:          /dev/i2c-5
+   Monitor:          MON:A:
+
+Display 2
+   I2C bus:          /dev/i2c-6
+   Monitor:          MON:B:
+";
+        let runner = FakeRunner::new(true)
+            .answer("ddcutil detect --brief", ok(two_detect))
+            .answer(
+                "ddcutil --bus 5 --sleep-multiplier 0.1 getvcp 10",
+                ok("VCP code 0x10: current value = 20, max value = 100"),
+            )
+            .answer(
+                "ddcutil --bus 6 --sleep-multiplier 0.1 getvcp 10",
+                ok("VCP code 0x10: current value = 75, max value = 100"),
+            );
+        let cache = BusCache::default();
+        let res = adjust_vcp(
+            &&runner,
+            &cache,
+            None,
+            true,
+            MonitorFeature::Brightness,
+            &MonitorVcpMode::Cycle(vec![20, 80]),
+        );
+        assert_eq!(res, ActionResult::ok("Brightness: 80% (2 monitors)"));
+        let ran = runner.ran();
+        assert!(
+            ran.contains(&"ddcutil --bus 5 --noverify --sleep-multiplier 0.1 setvcp 10 80".into())
+        );
+        assert!(
+            ran.contains(&"ddcutil --bus 6 --noverify --sleep-multiplier 0.1 setvcp 10 80".into())
+        );
     }
 }

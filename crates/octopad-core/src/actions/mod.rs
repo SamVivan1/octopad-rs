@@ -7,6 +7,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Action;
+use crate::ha::http::{Http, HttpError, Method, Request};
+use crate::platform::monitor::{MonitorFeature, MonitorVcpMode};
+
+pub mod url;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ActionResult {
@@ -69,12 +73,27 @@ pub trait SystemActions: Send {
     fn lock_screen(&mut self) -> ActionResult;
     fn open_terminal(&mut self) -> ActionResult;
     fn screenshot(&mut self) -> ActionResult;
-    fn launch(&mut self, target: &str) -> ActionResult;
+    fn launch(&mut self, target: &str, app_name: &str, focus_if_running: bool) -> ActionResult;
+    fn open_url(&mut self, url: &str) -> ActionResult;
+    fn paste_text(
+        &mut self,
+        text: &str,
+        restore_clipboard: bool,
+        press_enter: bool,
+        ctrl_shift_v: bool,
+    ) -> ActionResult;
     fn switch_output(&mut self, device_id: &str) -> ActionResult;
     fn outputs(&mut self) -> Vec<AudioOutput>;
     fn monitors(&mut self) -> Vec<MonitorInfo>;
     fn monitor_input(&mut self, monitor_id: Option<&str>) -> Option<u8>;
     fn set_monitor_input(&mut self, monitor_id: Option<&str>, code: u8) -> ActionResult;
+    fn adjust_monitor_vcp(
+        &mut self,
+        monitor_id: Option<&str>,
+        all_monitors: bool,
+        feature: MonitorFeature,
+        mode: &MonitorVcpMode,
+    ) -> ActionResult;
     /// Run a script in the background; never waits for it.
     fn script(&mut self, script: &str) -> ActionResult;
 }
@@ -105,6 +124,7 @@ pub struct Executor<'a> {
     pub system: &'a mut dyn SystemActions,
     pub pad: &'a mut dyn PadControl,
     pub home_assistant: &'a mut dyn HomeAssistant,
+    pub http: &'a dyn Http,
     pub sleep: &'a dyn Fn(Duration),
 }
 
@@ -127,6 +147,28 @@ impl Executor<'_> {
                     self.system.text(text)
                 }
             }
+            "clipboard_paste" => {
+                let text = action.str_field("text");
+                if text.is_empty() {
+                    ActionResult::fail("Empty text")
+                } else {
+                    let restore = action
+                        .fields
+                        .get("restoreClipboard")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(true);
+                    let press_enter = action
+                        .fields
+                        .get("pressEnter")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let ctrl_shift_v = action
+                        .str_field("pasteShortcut")
+                        .eq_ignore_ascii_case("ctrl_shift_v");
+                    self.system
+                        .paste_text(text, restore, press_enter, ctrl_shift_v)
+                }
+            }
             "media" => match action.str_field("mediaKey") {
                 "MUTE" => self.system.toggle_mute(),
                 "VOL_UP" => self.system.volume(0.05),
@@ -135,6 +177,7 @@ impl Executor<'_> {
             },
             "audio_output" => self.audio_output(action),
             "monitor_input" => self.monitor_input(action),
+            "monitor_brightness" => self.monitor_brightness(action),
             "launch_app" => {
                 let target = match action.str_field("desktopId") {
                     "" => action.str_field("path"),
@@ -143,9 +186,19 @@ impl Executor<'_> {
                 if target.is_empty() {
                     ActionResult::fail("Target path or application is empty")
                 } else {
-                    self.system.launch(target)
+                    let app_name = action.str_field("appName");
+                    let focus_if_running = action
+                        .fields
+                        .get("focusIfRunning")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(true);
+                    self.system.launch(target, app_name, focus_if_running)
                 }
             }
+            "open_url" => match url::normalize_and_validate_url(action.str_field("url")) {
+                Ok(normalized) => self.system.open_url(&normalized),
+                Err(message) => ActionResult::fail(message),
+            },
             "system_action" => self.system_preset(action.str_field("presetId")),
             "bash_script" => {
                 let script = action.str_field("script").trim();
@@ -167,6 +220,7 @@ impl Executor<'_> {
                     .unwrap_or_else(|| serde_json::json!({}));
                 self.home_assistant.webhook(url, &payload)
             }
+            "http_request" => self.http_request(action),
             "home_assistant" | "ha_service" => self.home_assistant_service(action),
             other => ActionResult::fail(format!("Unknown action type: {other}")),
         }
@@ -323,6 +377,164 @@ impl Executor<'_> {
             ActionResult::ok(format!("Monitor input: {label} (0x{code:02X})"))
         } else {
             result
+        }
+    }
+
+    fn monitor_brightness(&mut self, action: &Action) -> ActionResult {
+        use crate::platform::monitor::parse_percent_presets;
+
+        let monitor = action.str_field("monitor").trim();
+        let all_monitors = monitor.eq_ignore_ascii_case("all");
+        let monitor_id =
+            (!all_monitors && !monitor.is_empty() && !monitor.eq_ignore_ascii_case("auto"))
+                .then_some(monitor);
+        let feature = MonitorFeature::parse(action.str_field("feature"));
+        let mode = match action.str_field("mode") {
+            "step" => {
+                let delta = action
+                    .fields
+                    .get("delta")
+                    .and_then(|v| match v {
+                        serde_json::Value::Number(n) => n.as_i64(),
+                        serde_json::Value::String(s) => {
+                            s.trim().trim_end_matches('%').trim().parse().ok()
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(0);
+                if delta == 0 || !(-100..=100).contains(&delta) {
+                    return ActionResult::fail(
+                        "Step delta must be between -100 and 100 (non-zero)",
+                    );
+                }
+                MonitorVcpMode::Step(delta as i32)
+            }
+            "set" => {
+                let Some(value) = action.fields.get("value").and_then(|v| match v {
+                    serde_json::Value::Number(n) => n.as_i64(),
+                    serde_json::Value::String(s) => {
+                        s.trim().trim_end_matches('%').trim().parse().ok()
+                    }
+                    _ => None,
+                }) else {
+                    return ActionResult::fail("Target percentage is not set");
+                };
+                if !(0..=100).contains(&value) {
+                    return ActionResult::fail("Target percentage must be between 0 and 100");
+                }
+                MonitorVcpMode::Set(value as u8)
+            }
+            "cycle" => {
+                let presets = parse_percent_presets(action.fields.get("presets"));
+                if presets.len() < 2 {
+                    return ActionResult::fail("Pick at least 2 levels to cycle through");
+                }
+                MonitorVcpMode::Cycle(presets)
+            }
+            _ => return ActionResult::fail("Choose Step, Set exact, or Toggle presets"),
+        };
+        self.system
+            .adjust_monitor_vcp(monitor_id, all_monitors, feature, &mode)
+    }
+
+    fn http_request(&mut self, action: &Action) -> ActionResult {
+        let target_url = match url::validate_http_url(action.str_field("url")) {
+            Ok(url) => url,
+            Err(message) => return ActionResult::fail(message),
+        };
+        let method = Method::parse(action.str_field("method"));
+        let body_format = match action
+            .str_field("bodyFormat")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "text" => "text",
+            _ => "json",
+        };
+        let body_raw = action.str_field("body");
+        let sends_body = matches!(method, Method::Post | Method::Put | Method::Patch);
+        let body = if sends_body && !body_raw.trim().is_empty() {
+            if body_format == "json"
+                && let Err(err) = serde_json::from_str::<serde_json::Value>(body_raw)
+            {
+                return ActionResult::fail(format!("Invalid JSON body: {err}"));
+            }
+            Some(body_raw.as_bytes().to_vec())
+        } else {
+            None
+        };
+
+        let mut headers: Vec<(String, String)> = Vec::new();
+        for item in action.array_field("headers") {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let key = obj
+                .get("key")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if key.is_empty() {
+                continue;
+            }
+            let value = obj
+                .get("value")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            if key.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0))
+                || value.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0))
+            {
+                return ActionResult::fail(format!("Header '{key}' contains invalid characters"));
+            }
+            headers.push((key.to_string(), value.to_string()));
+        }
+        let has_content_type = headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+        if !has_content_type && body.is_some() {
+            let ct = if body_format == "json" {
+                "application/json"
+            } else {
+                "text/plain; charset=utf-8"
+            };
+            headers.push(("Content-Type".into(), ct.into()));
+        }
+
+        let timeout_secs = action
+            .fields
+            .get("timeoutSecs")
+            .and_then(|v| match v {
+                serde_json::Value::Number(n) => n.as_u64(),
+                serde_json::Value::String(s) => s.trim().parse().ok(),
+                _ => None,
+            })
+            .unwrap_or(10)
+            .clamp(1, 60);
+
+        let reply = self.http.send(Request {
+            method,
+            url: &target_url,
+            bearer: None,
+            headers: &headers,
+            body,
+            timeout: Duration::from_secs(timeout_secs),
+            https_only: false,
+            user_agent: Some("OctoPad"),
+        });
+
+        match reply {
+            Ok(response) if (200..300).contains(&response.status) => {
+                ActionResult::ok(format!("Request OK ({})", response.status))
+            }
+            Ok(response) => ActionResult::fail(format!("Server returned HTTP {}", response.status)),
+            Err(HttpError::Timeout) => {
+                ActionResult::fail(format!("Request timed out ({timeout_secs}s)"))
+            }
+            Err(HttpError::Other(_)) => ActionResult::fail(format!(
+                "Could not reach {}",
+                url::summarize_url(&target_url)
+            )),
         }
     }
 

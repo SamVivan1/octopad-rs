@@ -18,19 +18,27 @@ type KindHint = (&'static str, &'static str);
 /// Every kind a new action can be. `mode_toggle` is left out on purpose: the
 /// pad's firmware owns the layer, so such an action does nothing. Profiles
 /// that have one still show it.
-const GROUPS: [(&str, &[KindHint]); 5] = [
+const GROUPS: [(&str, &[KindHint]); 6] = [
     (
         "Keyboard",
         &[
             ("shortcut", "Press a key combination"),
             ("text", "Type a saved text"),
+            (
+                "clipboard_paste",
+                "Paste long, multiline or emoji text via clipboard",
+            ),
         ],
     ),
     (
         "Apps and system",
         &[
-            ("launch_app", "Open a program"),
+            ("launch_app", "Focus or open a program"),
             ("monitor_input", "Switch monitor input (DDC/CI)"),
+            (
+                "monitor_brightness",
+                "Adjust monitor brightness or contrast (DDC/CI)",
+            ),
             (
                 "system_action",
                 "Lock, screenshot, terminal, mute microphone",
@@ -43,6 +51,13 @@ const GROUPS: [(&str, &[KindHint]); 5] = [
         &[
             ("media", "Play, skip, volume"),
             ("audio_output", "Switch between speakers and headphones"),
+        ],
+    ),
+    (
+        "Web and automation",
+        &[
+            ("open_url", "Open a website or app link (obsidian://, ...)"),
+            ("http_request", "Call n8n, Discord, Slack, WLED or APIs"),
         ],
     ),
     (
@@ -65,14 +80,18 @@ pub(crate) fn kind_icon(kind: &str) -> IconName {
     match kind {
         "shortcut" => IconName::Keyboard,
         "text" => IconName::Type,
+        "clipboard_paste" => IconName::ClipboardPaste,
         "launch_app" => IconName::AppWindow,
+        "open_url" => IconName::Globe,
         "system_action" => IconName::Power,
         "bash_script" => IconName::SquareTerminal,
         "media" => IconName::Music,
         "audio_output" => IconName::Volume2,
         "monitor_input" => IconName::Monitor,
+        "monitor_brightness" => IconName::SunMedium,
         "home_assistant" => IconName::House,
         "ha_webhook" => IconName::Webhook,
+        "http_request" => IconName::Send,
         "delay" => IconName::Timer,
         "mode_toggle" => IconName::Layers,
         "host_switch" => IconName::MonitorSmartphone,
@@ -277,6 +296,10 @@ mod tests {
         assert_eq!(ids("SHORTCUT"), ["shortcut"]);
         assert_eq!(ids("headphones"), ["audio_output"]);
         assert_eq!(ids("home assistant"), ["home_assistant", "ha_webhook"]);
+        assert_eq!(ids("brightness"), ["monitor_brightness"]);
+        assert_eq!(ids("discord"), ["http_request"]);
+        assert_eq!(ids("clipboard"), ["clipboard_paste"]);
+        assert_eq!(ids("obsidian"), ["open_url"]);
         assert!(ids("nothing like this").is_empty());
     }
 }

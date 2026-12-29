@@ -12,7 +12,10 @@ use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
 use windows::core::BOOL;
 
 use crate::actions::{ActionResult, MonitorInfo, MonitorInputOption};
-use crate::platform::monitor::{VCP_INPUT_SOURCE, parse_mccs_vcp60, standard_input_label};
+use crate::platform::monitor::{
+    MonitorFeature, MonitorVcpMode, VCP_INPUT_SOURCE, VcpContinuous, clamp_step_percent,
+    next_preset_percent, parse_mccs_vcp60, standard_input_label,
+};
 
 /// RAII owner for `PHYSICAL_MONITOR` handles returned by `dxva2`.
 struct PhysicalMonitors(Vec<PHYSICAL_MONITOR>);
@@ -204,4 +207,91 @@ pub fn set_input(monitor_id: Option<&str>, code: u8) -> ActionResult {
             "No DDC/CI monitor detected. Enable DDC/CI in your monitor OSD and try again.",
         )
     })
+}
+
+fn read_continuous(handle: HANDLE, feature: MonitorFeature) -> Option<VcpContinuous> {
+    let mut current: u32 = 0;
+    let mut max: u32 = 0;
+    // SAFETY: `handle` is a live physical monitor handle.
+    let ok = unsafe {
+        GetVCPFeatureAndVCPFeatureReply(
+            handle,
+            feature.vcp_code(),
+            None,
+            &mut current,
+            Some(&mut max),
+        )
+    };
+    (ok != 0).then_some(VcpContinuous {
+        current: current.min(u16::MAX as u32) as u16,
+        max: max.min(u16::MAX as u32) as u16,
+    })
+}
+
+pub fn adjust_vcp(
+    monitor_id: Option<&str>,
+    all_monitors: bool,
+    feature: MonitorFeature,
+    mode: &MonitorVcpMode,
+) -> ActionResult {
+    let mut ok_count = 0usize;
+    let mut last_pct: Option<u8> = None;
+    let mut last_err: Option<String> = None;
+    let mut shared_cycle_target: Option<u8> = None;
+
+    with_physical_monitors(|id, handle| {
+        if !all_monitors && !matches_monitor(id, monitor_id) {
+            return true;
+        }
+        let info = read_continuous(handle, feature);
+        if info.is_none() && matches!(mode, MonitorVcpMode::Step(_)) {
+            last_err = Some(format!(
+                "Monitor '{id}' does not report {} over DDC/CI",
+                feature.label().to_ascii_lowercase()
+            ));
+            return all_monitors || monitor_id.is_none();
+        }
+        let max = info.map_or(100, |v| v.max);
+        let current_pct = info.map(VcpContinuous::percent);
+        let target_pct = match mode {
+            MonitorVcpMode::Step(delta) => clamp_step_percent(current_pct.unwrap_or(50), *delta),
+            MonitorVcpMode::Set(value) => (*value).min(100),
+            MonitorVcpMode::Cycle(presets) => {
+                if all_monitors {
+                    let chosen = shared_cycle_target
+                        .unwrap_or_else(|| next_preset_percent(presets, current_pct).unwrap_or(50));
+                    shared_cycle_target = Some(chosen);
+                    chosen
+                } else {
+                    next_preset_percent(presets, current_pct).unwrap_or(50)
+                }
+            }
+        };
+        let raw = VcpContinuous::raw_for_percent(target_pct, max);
+        // SAFETY: `handle` is a live physical monitor handle.
+        let ok = unsafe { SetVCPFeature(handle, feature.vcp_code(), u32::from(raw)) };
+        if ok != 0 {
+            ok_count += 1;
+            last_pct = Some(target_pct);
+            return all_monitors;
+        }
+        last_err = Some(format!(
+            "Monitor '{id}' refused DDC/CI {} change",
+            feature.label().to_ascii_lowercase()
+        ));
+        all_monitors || monitor_id.is_none()
+    });
+
+    if ok_count > 0 {
+        let pct = last_pct.unwrap_or(0);
+        return if all_monitors && ok_count > 1 {
+            ActionResult::ok(format!("{}: {pct}% ({ok_count} monitors)", feature.label()))
+        } else {
+            ActionResult::ok(format!("{}: {pct}%", feature.label()))
+        };
+    }
+
+    ActionResult::fail(last_err.unwrap_or_else(|| {
+        "No DDC/CI monitor detected. Enable DDC/CI in your monitor OSD and try again.".into()
+    }))
 }

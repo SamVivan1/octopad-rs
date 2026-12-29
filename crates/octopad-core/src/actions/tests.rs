@@ -48,8 +48,24 @@ impl SystemActions for Fake {
     fn screenshot(&mut self) -> ActionResult {
         self.rec("screenshot")
     }
-    fn launch(&mut self, target: &str) -> ActionResult {
-        self.rec(format!("launch {target}"))
+    fn launch(&mut self, target: &str, _app_name: &str, focus_if_running: bool) -> ActionResult {
+        self.rec(format!("launch {target} focus={focus_if_running}"))
+    }
+    fn open_url(&mut self, url: &str) -> ActionResult {
+        self.rec(format!("url {url}"))
+    }
+    fn paste_text(
+        &mut self,
+        text: &str,
+        restore_clipboard: bool,
+        press_enter: bool,
+        ctrl_shift_v: bool,
+    ) -> ActionResult {
+        self.calls.push(format!(
+            "paste len={} restore={restore_clipboard} enter={press_enter} shift={ctrl_shift_v}",
+            text.chars().count()
+        ));
+        ActionResult::ok("Text pasted")
     }
     fn switch_output(&mut self, id: &str) -> ActionResult {
         if self.fail_switch {
@@ -79,6 +95,20 @@ impl SystemActions for Fake {
             "monitor {} 0x{code:02x}",
             monitor_id.unwrap_or("auto")
         ))
+    }
+    fn adjust_monitor_vcp(
+        &mut self,
+        monitor_id: Option<&str>,
+        all_monitors: bool,
+        feature: MonitorFeature,
+        mode: &MonitorVcpMode,
+    ) -> ActionResult {
+        let target = if all_monitors {
+            "all"
+        } else {
+            monitor_id.unwrap_or("auto")
+        };
+        self.rec(format!("vcp {target} {:?} {mode:?}", feature))
     }
     fn script(&mut self, script: &str) -> ActionResult {
         self.rec(format!("script {script}"))
@@ -110,6 +140,7 @@ fn run(action: Action, system: &mut Fake, pad: &mut Pad) -> (ActionResult, Vec<D
         system,
         pad,
         home_assistant: &mut HomeAssistantNotReady,
+        http: &crate::ha::http::NoHttp,
         sleep: &sleep,
     }
     .execute(&action);
@@ -198,14 +229,203 @@ fn launch_prefers_the_desktop_id_and_refuses_an_empty_target() {
             .with("desktopId", "calc.lnk")
             .with("path", "C:\\x.exe"),
     );
-    assert_eq!(system.calls, ["launch calc.lnk"]);
-    let (_, system) = exec(Action::new("launch_app").with("path", "C:\\x.exe"));
-    assert_eq!(system.calls, ["launch C:\\x.exe"]);
+    assert_eq!(system.calls, ["launch calc.lnk focus=true"]);
+    let (_, system) = exec(
+        Action::new("launch_app")
+            .with("path", "C:\\x.exe")
+            .with("focusIfRunning", false),
+    );
+    assert_eq!(system.calls, ["launch C:\\x.exe focus=false"]);
     let (result, _) = exec(Action::new("launch_app"));
     assert_eq!(
         result,
         ActionResult::fail("Target path or application is empty")
     );
+}
+
+#[test]
+fn open_url_normalizes_and_blocks_unsafe_schemes() {
+    let (ok, system) = exec(Action::new("open_url").with("url", "github.com"));
+    assert!(ok.ok);
+    assert_eq!(system.calls, ["url https://github.com"]);
+
+    let (ok, system) = exec(Action::new("open_url").with("url", "obsidian://open?vault=Work"));
+    assert!(ok.ok);
+    assert_eq!(system.calls, ["url obsidian://open?vault=Work"]);
+
+    let (bad, system) = exec(Action::new("open_url").with("url", "file:///etc/passwd"));
+    assert!(!bad.ok);
+    assert!(system.calls.is_empty());
+}
+
+#[test]
+fn clipboard_paste_forwards_flags_and_redacts_result() {
+    let (res, system) = exec(
+        Action::new("clipboard_paste")
+            .with("text", "hello\nworld")
+            .with("restoreClipboard", false)
+            .with("pressEnter", true)
+            .with("pasteShortcut", "ctrl_shift_v"),
+    );
+    assert_eq!(res, ActionResult::ok("Text pasted"));
+    assert_eq!(
+        system.calls,
+        ["paste len=11 restore=false enter=true shift=true"]
+    );
+
+    let (empty, _) = exec(Action::new("clipboard_paste"));
+    assert!(!empty.ok);
+}
+
+#[test]
+fn monitor_brightness_dispatches_all_modes_and_validates() {
+    let (res, system) = exec(
+        Action::new("monitor_brightness")
+            .with("monitor", "all")
+            .with("feature", "contrast")
+            .with("mode", "step")
+            .with("delta", -10),
+    );
+    assert!(res.ok);
+    assert_eq!(system.calls, ["vcp all Contrast Step(-10)"]);
+
+    let (res, system) = exec(
+        Action::new("monitor_brightness")
+            .with("mode", "set")
+            .with("value", 75),
+    );
+    assert!(res.ok);
+    assert_eq!(system.calls, ["vcp auto Brightness Set(75)"]);
+
+    let (res, system) = exec(
+        Action::new("monitor_brightness")
+            .with("mode", "cycle")
+            .with("presets", json!([20, 80])),
+    );
+    assert!(res.ok);
+    assert_eq!(system.calls, ["vcp auto Brightness Cycle([20, 80])"]);
+
+    assert!(
+        !exec(
+            Action::new("monitor_brightness")
+                .with("mode", "step")
+                .with("delta", 0)
+        )
+        .0
+        .ok
+    );
+    assert!(
+        !exec(
+            Action::new("monitor_brightness")
+                .with("mode", "set")
+                .with("value", 120)
+        )
+        .0
+        .ok
+    );
+    assert!(
+        !exec(
+            Action::new("monitor_brightness")
+                .with("mode", "cycle")
+                .with("presets", json!([20]))
+        )
+        .0
+        .ok
+    );
+}
+
+#[test]
+fn http_request_sends_method_headers_body_and_redacts_errors() {
+    use crate::ha::http::fake::FakeHttp;
+
+    let http = FakeHttp::default();
+    http.reply(201, "{\"ok\":true}")
+        .reply(500, "secret server stack")
+        .fail(HttpError::Timeout)
+        .fail(HttpError::Other("secret-token-in-error".into()));
+
+    let mut system = Fake::default();
+    let mut pad = Pad::default();
+    let sleep = |_: Duration| {};
+
+    let action = Action::new("http_request")
+        .with("method", "PUT")
+        .with("url", "http://192.168.1.50/json/state?key=secret")
+        .with("bodyFormat", "json")
+        .with("body", r#"{"on":true}"#)
+        .with(
+            "headers",
+            json!([{"key": "X-API-Key", "value": "topsecret"}]),
+        )
+        .with("timeoutSecs", 5);
+
+    let r1 = Executor {
+        system: &mut system,
+        pad: &mut pad,
+        home_assistant: &mut HomeAssistantNotReady,
+        http: &http,
+        sleep: &sleep,
+    }
+    .execute(&action);
+    assert_eq!(r1, ActionResult::ok("Request OK (201)"));
+    let seen = &http.seen()[0];
+    assert_eq!(seen.method, Method::Put);
+    assert_eq!(seen.timeout, Duration::from_secs(5));
+    assert_eq!(seen.body.as_deref(), Some(r#"{"on":true}"#));
+    assert!(
+        seen.headers
+            .contains(&("X-API-Key".into(), "topsecret".into()))
+    );
+    assert!(
+        seen.headers
+            .contains(&("Content-Type".into(), "application/json".into()))
+    );
+
+    let r2 = Executor {
+        system: &mut system,
+        pad: &mut pad,
+        home_assistant: &mut HomeAssistantNotReady,
+        http: &http,
+        sleep: &sleep,
+    }
+    .execute(&action);
+    assert_eq!(r2, ActionResult::fail("Server returned HTTP 500"));
+
+    let r3 = Executor {
+        system: &mut system,
+        pad: &mut pad,
+        home_assistant: &mut HomeAssistantNotReady,
+        http: &http,
+        sleep: &sleep,
+    }
+    .execute(&action);
+    assert_eq!(r3, ActionResult::fail("Request timed out (5s)"));
+
+    let r4 = Executor {
+        system: &mut system,
+        pad: &mut pad,
+        home_assistant: &mut HomeAssistantNotReady,
+        http: &http,
+        sleep: &sleep,
+    }
+    .execute(&action);
+    assert_eq!(r4, ActionResult::fail("Could not reach 192.168.1.50"));
+
+    // Invalid JSON body rejected before hitting HTTP.
+    let bad_json = Action::new("http_request")
+        .with("method", "POST")
+        .with("url", "https://example.com/hook")
+        .with("bodyFormat", "json")
+        .with("body", "{not json");
+    let r5 = Executor {
+        system: &mut system,
+        pad: &mut pad,
+        home_assistant: &mut HomeAssistantNotReady,
+        http: &http,
+        sleep: &sleep,
+    }
+    .execute(&bad_json);
+    assert!(!r5.ok && r5.message.contains("Invalid JSON"));
 }
 
 #[test]
@@ -386,6 +606,7 @@ fn a_sequence_runs_in_order_skips_none_and_stops_at_the_first_failure() {
         system: &mut system,
         pad: &mut pad,
         home_assistant: &mut HomeAssistantNotReady,
+        http: &crate::ha::http::NoHttp,
         sleep: &sleep,
     }
     .run_sequence(&actions, &mut |step| seen.push(step.kind.clone()));
@@ -413,6 +634,7 @@ fn an_empty_or_all_none_sequence_does_nothing() {
         system: &mut system,
         pad: &mut pad,
         home_assistant: &mut HomeAssistantNotReady,
+        http: &crate::ha::http::NoHttp,
         sleep: &sleep,
     };
     assert!(exec.run_sequence(&[], &mut |_| {}).is_empty());

@@ -42,6 +42,7 @@ fn fetch(http: &dyn Http, url: &str) -> Result<Vec<u8>, FeedError> {
             method: Method::Get,
             url,
             bearer: None,
+            headers: &[],
             body: None,
             timeout: TIMEOUT,
             https_only: true,

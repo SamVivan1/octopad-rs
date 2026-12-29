@@ -223,18 +223,22 @@ impl Action {
     }
 
     /// The types accepted by [`default_action`].
-    pub const KINDS: [(&'static str, &'static str); 14] = [
+    pub const KINDS: [(&'static str, &'static str); 18] = [
         ("none", "None / Off"),
         ("shortcut", "Keyboard Shortcut"),
         ("text", "Text / Auto String"),
+        ("clipboard_paste", "Paste Text (Clipboard)"),
         ("media", "Media Control"),
         ("audio_output", "Audio Output (Switch)"),
         ("monitor_input", "Monitor Input (DDC/CI)"),
+        ("monitor_brightness", "Monitor Brightness / Contrast"),
         ("launch_app", "Launch Application"),
+        ("open_url", "Open URL / Deep Link"),
         ("system_action", "System Action (Preset)"),
         ("bash_script", "Script / Command"),
         ("home_assistant", "Home Assistant (Native)"),
         ("ha_webhook", "HA Webhook"),
+        ("http_request", "HTTP Request"),
         ("delay", "Delay / Wait"),
         ("mode_toggle", "Toggle Mode (Layer)"),
         ("host_switch", "Switch Host"),
@@ -465,14 +469,25 @@ pub fn default_action(kind: &str) -> Action {
             .with("modifiers", json!([]))
             .with("key", json!("")),
         "text" => Action::new("text").with("text", json!("")),
+        "clipboard_paste" => Action::new("clipboard_paste")
+            .with("text", json!(""))
+            .with("restoreClipboard", json!(true))
+            .with("pressEnter", json!(false))
+            .with("pasteShortcut", json!("ctrl_v")),
         "media" => Action::new("media").with("mediaKey", json!("")),
         "audio_output" => Action::new("audio_output").with("sinks", json!([])),
         "monitor_input" => Action::new("monitor_input")
             .with("monitor", json!(""))
             .with("inputs", json!([])),
+        "monitor_brightness" => Action::new("monitor_brightness")
+            .with("monitor", json!(""))
+            .with("feature", json!("brightness"))
+            .with("mode", json!("")),
         "launch_app" => Action::new("launch_app")
             .with("desktopId", json!(""))
-            .with("appName", json!("")),
+            .with("appName", json!(""))
+            .with("focusIfRunning", json!(true)),
+        "open_url" => Action::new("open_url").with("url", json!("")),
         "system_action" => Action::new("system_action")
             .with("presetId", json!(""))
             .with("presetName", json!("")),
@@ -483,6 +498,13 @@ pub fn default_action(kind: &str) -> Action {
             .with("entityId", json!(""))
             .with("friendlyName", json!("")),
         "ha_webhook" => Action::new("ha_webhook").with("url", json!("")),
+        "http_request" => Action::new("http_request")
+            .with("method", json!("POST"))
+            .with("url", json!(""))
+            .with("bodyFormat", json!("json"))
+            .with("body", json!(""))
+            .with("headers", json!([]))
+            .with("timeoutSecs", json!(10)),
         "delay" => Action::new("delay").with("seconds", json!(0.5)),
         "mode_toggle" => Action::new("mode_toggle"),
         "host_switch" => Action::new("host_switch").with("host", json!("next")),
@@ -505,10 +527,38 @@ impl Action {
         match self.kind.as_str() {
             "shortcut" => has("key"),
             "text" => !self.str_field("text").is_empty(),
+            "clipboard_paste" => !self.str_field("text").is_empty(),
             "media" => has("mediaKey"),
             "audio_output" => !self.array_field("sinks").is_empty(),
             "monitor_input" => !self.array_field("inputs").is_empty(),
+            "monitor_brightness" => match self.str_field("mode") {
+                "step" => self
+                    .fields
+                    .get("delta")
+                    .and_then(|v| match v {
+                        Value::Number(n) => n.as_i64(),
+                        Value::String(s) => s.trim().trim_end_matches('%').trim().parse().ok(),
+                        _ => None,
+                    })
+                    .is_some_and(|d| d != 0 && (-100..=100).contains(&d)),
+                "set" => self
+                    .fields
+                    .get("value")
+                    .and_then(|v| match v {
+                        Value::Number(n) => n.as_i64(),
+                        Value::String(s) => s.trim().trim_end_matches('%').trim().parse().ok(),
+                        _ => None,
+                    })
+                    .is_some_and(|v| (0..=100).contains(&v)),
+                "cycle" => {
+                    crate::platform::monitor::parse_percent_presets(self.fields.get("presets"))
+                        .len()
+                        >= 2
+                }
+                _ => false,
+            },
             "launch_app" => has("desktopId") || has("path"),
+            "open_url" => has("url"),
             "system_action" => has("presetId"),
             "bash_script" => has("script"),
             "home_assistant" => {
@@ -516,6 +566,7 @@ impl Action {
                     && (has("service") || !self.fields.contains_key("service"))
             }
             "ha_webhook" => has("url"),
+            "http_request" => has("url"),
             _ => true,
         }
     }
@@ -542,8 +593,86 @@ impl Action {
                 "Types {} characters",
                 self.str_field("text").chars().count()
             ),
+            "clipboard_paste" => {
+                let text = self.str_field("text");
+                if text.contains('\n') {
+                    let lines = text.lines().count().max(1);
+                    format!("Pastes {lines} lines")
+                } else {
+                    format!("Pastes {} characters", text.chars().count())
+                }
+            }
             "media" => self.str_field("mediaKey").replace('_', " "),
             "audio_output" => format!("{} sinks", self.array_field("sinks").len()),
+            "monitor_brightness" => {
+                let feature =
+                    crate::platform::monitor::MonitorFeature::parse(self.str_field("feature"));
+                let suffix = if self.str_field("monitor").eq_ignore_ascii_case("all") {
+                    " (All)"
+                } else {
+                    ""
+                };
+                match self.str_field("mode") {
+                    "step" => {
+                        let delta = self
+                            .fields
+                            .get("delta")
+                            .and_then(|v| match v {
+                                Value::Number(n) => n.as_i64(),
+                                Value::String(s) => {
+                                    s.trim().trim_end_matches('%').trim().parse().ok()
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or(0);
+                        let sign = if delta >= 0 { "+" } else { "" };
+                        format!("{} {sign}{delta}%{suffix}", feature.label())
+                    }
+                    "set" => {
+                        let value = self
+                            .fields
+                            .get("value")
+                            .and_then(|v| match v {
+                                Value::Number(n) => n.as_i64(),
+                                Value::String(s) => {
+                                    s.trim().trim_end_matches('%').trim().parse().ok()
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or(0)
+                            .clamp(0, 100);
+                        format!("{} {value}%{suffix}", feature.label())
+                    }
+                    "cycle" => {
+                        let presets = crate::platform::monitor::parse_percent_presets(
+                            self.fields.get("presets"),
+                        );
+                        match presets.len() {
+                            0 => "Not set up yet".into(),
+                            1 => format!("{} {}%{suffix}", feature.label(), presets[0]),
+                            2 => format!(
+                                "{} {}% ↔ {}%{suffix}",
+                                feature.label(),
+                                presets[0],
+                                presets[1]
+                            ),
+                            n => format!("{} {n} levels{suffix}", feature.label()),
+                        }
+                    }
+                    _ => "Not set up yet".into(),
+                }
+            }
+            "open_url" => crate::actions::url::summarize_url(self.str_field("url")),
+            "http_request" => {
+                let method = match self.str_field("method").trim() {
+                    "" => "POST".to_string(),
+                    m => m.to_ascii_uppercase(),
+                };
+                format!(
+                    "{method} {}",
+                    crate::actions::url::summarize_url(self.str_field("url"))
+                )
+            }
             "monitor_input" => {
                 let labels: Vec<String> = self
                     .array_field("inputs")
@@ -604,13 +733,38 @@ impl Action {
         let label = match self.kind.as_str() {
             "none" | "" => return None,
             "text" => "Type Text".to_string(),
+            "clipboard_paste" => "Paste Text".to_string(),
             "mode_toggle" => "Toggle Mode".to_string(),
             "host_switch" => "Switch Host".to_string(),
             "delay" => "Delay".to_string(),
             "bash_script" => "Run Script".to_string(),
             "ha_webhook" => "HA Webhook".to_string(),
+            "http_request" => {
+                let method = match self.str_field("method").trim() {
+                    "" => "POST".to_string(),
+                    m => m.to_ascii_uppercase(),
+                };
+                format!("HTTP {method}")
+            }
             "audio_output" => "Switch Audio".to_string(),
             "monitor_input" => "Switch Monitor".to_string(),
+            "monitor_brightness" => {
+                if self.is_ready() {
+                    self.summary()
+                } else {
+                    "Monitor Brightness".to_string()
+                }
+            }
+            "open_url" => {
+                if self.is_ready() {
+                    format!(
+                        "Open {}",
+                        crate::actions::url::summarize_url(self.str_field("url"))
+                    )
+                } else {
+                    "Open URL".to_string()
+                }
+            }
             "launch_app" => match self.str_field("appName") {
                 "" => "Launch App".to_string(),
                 name => name.to_string(),
@@ -1197,6 +1351,56 @@ mod tests {
         assert_eq!(
             round_tripped.modes[0].buttons[2].single.as_slice()[0],
             action
+        );
+    }
+
+    #[test]
+    fn new_action_kinds_round_trip_and_summarize_safely() {
+        let paste = Action::new("clipboard_paste").with("text", "line 1\nline 2 secret");
+        assert!(paste.is_ready());
+        assert_eq!(paste.summary(), "Pastes 2 lines");
+        assert!(!paste.summary().contains("secret"));
+        assert_eq!(paste.auto_label().as_deref(), Some("Paste Text"));
+        assert!(!default_action("clipboard_paste").is_ready());
+
+        let bright = Action::new("monitor_brightness")
+            .with("monitor", "all")
+            .with("feature", "brightness")
+            .with("mode", "cycle")
+            .with("presets", json!([20, 80]));
+        assert!(bright.is_ready());
+        assert_eq!(bright.summary(), "Brightness 20% ↔ 80% (All)");
+        assert!(!default_action("monitor_brightness").is_ready());
+
+        let step = Action::new("monitor_brightness")
+            .with("feature", "contrast")
+            .with("mode", "step")
+            .with("delta", 10);
+        assert!(step.is_ready());
+        assert_eq!(step.summary(), "Contrast +10%");
+
+        let zero_step = Action::new("monitor_brightness")
+            .with("mode", "step")
+            .with("delta", 0);
+        assert!(!zero_step.is_ready());
+
+        let url = Action::new("open_url").with("url", "https://github.com/org?token=xyz");
+        assert!(url.is_ready());
+        assert_eq!(url.summary(), "github.com");
+        assert_eq!(url.auto_label().as_deref(), Some("Open github.com"));
+        assert!(!default_action("open_url").is_ready());
+
+        let http = Action::new("http_request")
+            .with("method", "put")
+            .with("url", "http://192.168.1.20/json/state?k=secret");
+        assert!(http.is_ready());
+        assert_eq!(http.summary(), "PUT 192.168.1.20");
+        assert_eq!(http.auto_label().as_deref(), Some("HTTP PUT"));
+        assert!(!default_action("http_request").is_ready());
+
+        assert_eq!(
+            default_action("launch_app").fields.get("focusIfRunning"),
+            Some(&json!(true))
         );
     }
 }

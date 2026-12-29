@@ -775,6 +775,85 @@ impl OctoPadApp {
             .into_any_element()
     }
 
+    fn custom_textarea(
+        &self,
+        at: (Trigger, usize),
+        field: &'static str,
+        placeholder: &'static str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (trigger, index) = at;
+        let key = format!("{}:{index}:ta:{field}", trigger.as_str());
+        let existing = self.field_textareas.borrow().get(&key).cloned();
+        let input = match existing {
+            Some(input) => input,
+            None => {
+                let input = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .auto_grow(3, 10)
+                        .placeholder(placeholder)
+                });
+                let subscription =
+                    cx.subscribe(&input, move |app, input, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            let text = input.read(cx).value().to_string();
+                            app.edit_action(trigger, index, |action| {
+                                action.fields.insert(field.into(), json!(text));
+                                true
+                            });
+                        }
+                    });
+                self.field_subs.borrow_mut().push(subscription);
+                self.field_textareas.borrow_mut().insert(key, input.clone());
+                input
+            }
+        };
+        let typing = input.read(cx).focus_handle(cx).is_focused(window);
+        if !typing && input.read(cx).value().as_ref() != value {
+            input.update(cx, |state, cx| {
+                state.set_value(value.to_string(), window, cx)
+            });
+        }
+        Textarea::new(&input).into_any_element()
+    }
+
+    fn custom_text_input(
+        &self,
+        key: String,
+        value: &str,
+        placeholder: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        on_change: impl Fn(&OctoPadApp, String) + 'static,
+    ) -> AnyElement {
+        let existing = self.field_inputs.borrow().get(&key).cloned();
+        let input = match existing {
+            Some(input) => input,
+            None => {
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+                let subscription =
+                    cx.subscribe(&input, move |app, input, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            let text = input.read(cx).value().to_string();
+                            on_change(app, text);
+                        }
+                    });
+                self.field_subs.borrow_mut().push(subscription);
+                self.field_inputs.borrow_mut().insert(key, input.clone());
+                input
+            }
+        };
+        let typing = input.read(cx).focus_handle(cx).is_focused(window);
+        if !typing && input.read(cx).value().as_ref() != value {
+            input.update(cx, |state, cx| {
+                state.set_value(value.to_string(), window, cx)
+            });
+        }
+        Input::new(&input).into_any_element()
+    }
+
     /// The form for one action row.
     pub(crate) fn action_form(
         &self,
@@ -845,6 +924,100 @@ impl OctoPadApp {
                     cx,
                 );
                 self.field_row("Text to type", input, cx).into_any_element()
+            }
+            "clipboard_paste" => {
+                let text = self.custom_textarea(
+                    (trigger, index),
+                    "text",
+                    "Paste or type a long snippet, multiline text, or emoji...",
+                    action.str_field("text"),
+                    window,
+                    cx,
+                );
+                let restore = action
+                    .fields
+                    .get("restoreClipboard")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let press_enter = action
+                    .fields
+                    .get("pressEnter")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let ctrl_shift_v = action
+                    .str_field("pasteShortcut")
+                    .eq_ignore_ascii_case("ctrl_shift_v");
+                let toggles = h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(self.chip(
+                        id("restore"),
+                        "Restore previous clipboard",
+                        restore,
+                        (trigger, index),
+                        cx,
+                        move |action| {
+                            action
+                                .fields
+                                .insert("restoreClipboard".into(), json!(!restore));
+                            true
+                        },
+                    ))
+                    .child(self.chip(
+                        id("enter"),
+                        "Press Enter after paste",
+                        press_enter,
+                        (trigger, index),
+                        cx,
+                        move |action| {
+                            action
+                                .fields
+                                .insert("pressEnter".into(), json!(!press_enter));
+                            true
+                        },
+                    ));
+                let shortcuts = h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(self.chip(
+                        id("ctrl-v"),
+                        "Ctrl+V (standard)",
+                        !ctrl_shift_v,
+                        (trigger, index),
+                        cx,
+                        |action| {
+                            action
+                                .fields
+                                .insert("pasteShortcut".into(), json!("ctrl_v"));
+                            true
+                        },
+                    ))
+                    .child(self.chip(
+                        id("ctrl-shift-v"),
+                        "Ctrl+Shift+V (terminal)",
+                        ctrl_shift_v,
+                        (trigger, index),
+                        cx,
+                        |action| {
+                            action
+                                .fields
+                                .insert("pasteShortcut".into(), json!("ctrl_shift_v"));
+                            true
+                        },
+                    ));
+                v_flex()
+                    .gap_2()
+                    .child(self.field_row("Text to paste", text, cx))
+                    .child(toggles)
+                    .child(note(
+                        &p,
+                        "Best for long snippets, line breaks, and emoji. Text is hidden from notifications.",
+                    ))
+                    .child(h_flex().child(self.advanced_toggle(id("advanced"), cx)))
+                    .when(self.advanced, |form| {
+                        form.child(self.field_row("Paste shortcut", shortcuts, cx))
+                    })
+                    .into_any_element()
             }
             "media" => {
                 let current = action.str_field("mediaKey").to_string();
@@ -955,6 +1128,41 @@ impl OctoPadApp {
                         app.send(Command::RescanApps);
                         cx.notify();
                     }));
+                let focus_if_running = action
+                    .fields
+                    .get("focusIfRunning")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let behavior = h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(self.chip(
+                        id("focus-existing"),
+                        "Focus existing window",
+                        focus_if_running,
+                        (trigger, index),
+                        cx,
+                        |action| {
+                            action.fields.insert("focusIfRunning".into(), json!(true));
+                            true
+                        },
+                    ))
+                    .child(self.chip(
+                        id("always-new"),
+                        "Always launch new",
+                        !focus_if_running,
+                        (trigger, index),
+                        cx,
+                        |action| {
+                            action.fields.insert("focusIfRunning".into(), json!(false));
+                            true
+                        },
+                    ));
+                let focus_note = if cfg!(windows) {
+                    "Prefers windows on the monitor under your cursor and restores minimized windows."
+                } else {
+                    "Prefers windows on your cursor's monitor where supported (falls back to launch on strict Wayland)."
+                };
                 v_flex()
                     .gap_2()
                     .child(self.field_row(
@@ -976,11 +1184,57 @@ impl OctoPadApp {
                             .child(div().text_xs().text_color(p.muted()).child(summary))
                             .child(rescan),
                     )
+                    .child(self.field_row("When already open", behavior, cx))
+                    .child(note(&p, focus_note))
                     .child(h_flex().child(self.advanced_toggle(id("advanced"), cx)))
                     .when(self.advanced, |form| {
                         form.child(self.field_row("Shortcut or program path", path, cx))
                             .child(self.field_row("Application name", name, cx))
                     })
+                    .into_any_element()
+            }
+            "open_url" => {
+                use octopad_core::actions::url::normalize_and_validate_url;
+                let raw = action.str_field("url");
+                let validation_err = if raw.trim().is_empty() {
+                    None
+                } else {
+                    normalize_and_validate_url(raw).err()
+                };
+                let url_input = self.custom_text_input(
+                    format!("{}:{index}:open-url", trigger.as_str()),
+                    raw,
+                    "https://github.com or obsidian://open?vault=Work",
+                    window,
+                    cx,
+                    move |app, text| {
+                        app.edit_action(trigger, index, |action| {
+                            action.fields.insert("url".into(), json!(text));
+                            true
+                        });
+                    },
+                );
+                let test_btn = Button::new(id("test-url"))
+                    .outline()
+                    .small()
+                    .disabled(!action.is_ready() || validation_err.is_some())
+                    .label("Test open")
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.send(Command::TestAction { trigger, index });
+                        cx.notify();
+                    }));
+                let mut col =
+                    v_flex()
+                        .gap_2()
+                        .child(self.field_row("URL or deep link", url_input, cx));
+                if let Some(msg) = validation_err {
+                    col = col.child(div().text_xs().text_color(p.color(p.warn)).child(msg));
+                }
+                col.child(h_flex().child(test_btn))
+                    .child(note(
+                        &p,
+                        "Supports websites (https://...) and app links (obsidian://, vscode://, notion://, spotify:). Local paths are blocked.",
+                    ))
                     .into_any_element()
             }
             "audio_output" => {
@@ -1169,6 +1423,329 @@ impl OctoPadApp {
                     .child(refresh)
                     .into_any_element()
             }
+            "monitor_brightness" => {
+                use octopad_core::platform::monitor::{MonitorFeature, parse_percent_presets};
+
+                let chosen_monitor = action.str_field("monitor").to_string();
+                let monitors = &self.snapshot.monitors;
+                let monitor_chips = h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(self.chip(
+                        id("mb-auto"),
+                        "Auto (first)",
+                        chosen_monitor.is_empty(),
+                        (trigger, index),
+                        cx,
+                        |action| {
+                            action.fields.insert("monitor".into(), json!(""));
+                            true
+                        },
+                    ))
+                    .child(self.chip(
+                        id("mb-all"),
+                        "All monitors",
+                        chosen_monitor.eq_ignore_ascii_case("all"),
+                        (trigger, index),
+                        cx,
+                        |action| {
+                            action.fields.insert("monitor".into(), json!("all"));
+                            true
+                        },
+                    ))
+                    .children(monitors.iter().map(|monitor| {
+                        let mon_id = monitor.id.clone();
+                        let on = chosen_monitor == mon_id;
+                        self.chip(
+                            id(&format!("mb-{mon_id}")),
+                            monitor.name.clone(),
+                            on,
+                            (trigger, index),
+                            cx,
+                            move |action| {
+                                action
+                                    .fields
+                                    .insert("monitor".into(), json!(mon_id.clone()));
+                                true
+                            },
+                        )
+                        .into_any_element()
+                    }));
+
+                let feature = MonitorFeature::parse(action.str_field("feature"));
+                let feature_chips = h_flex()
+                    .gap_1()
+                    .child(self.chip(
+                        id("feat-bright"),
+                        "Brightness",
+                        feature == MonitorFeature::Brightness,
+                        (trigger, index),
+                        cx,
+                        |action| {
+                            action.fields.insert("feature".into(), json!("brightness"));
+                            true
+                        },
+                    ))
+                    .child(self.chip(
+                        id("feat-contrast"),
+                        "Contrast",
+                        feature == MonitorFeature::Contrast,
+                        (trigger, index),
+                        cx,
+                        |action| {
+                            action.fields.insert("feature".into(), json!("contrast"));
+                            true
+                        },
+                    ));
+
+                let mode = action.str_field("mode").to_string();
+                let mode_chips = h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(self.chip(
+                        id("mode-step"),
+                        "Step (+ / -)",
+                        mode == "step",
+                        (trigger, index),
+                        cx,
+                        |action| {
+                            action.fields.insert("mode".into(), json!("step"));
+                            if action.fields.get("delta").is_none() {
+                                action.fields.insert("delta".into(), json!(10));
+                            }
+                            true
+                        },
+                    ))
+                    .child(self.chip(
+                        id("mode-set"),
+                        "Set exact",
+                        mode == "set",
+                        (trigger, index),
+                        cx,
+                        |action| {
+                            action.fields.insert("mode".into(), json!("set"));
+                            if action.fields.get("value").is_none() {
+                                action.fields.insert("value".into(), json!(80));
+                            }
+                            true
+                        },
+                    ))
+                    .child(self.chip(
+                        id("mode-cycle"),
+                        "Toggle presets",
+                        mode == "cycle",
+                        (trigger, index),
+                        cx,
+                        |action| {
+                            action.fields.insert("mode".into(), json!("cycle"));
+                            if action.fields.get("presets").is_none() {
+                                action.fields.insert("presets".into(), json!([20, 80]));
+                            }
+                            true
+                        },
+                    ));
+
+                let loading = self.snapshot.monitors_loading;
+                let refresh = Button::new(id("refresh-monitors-b"))
+                    .link()
+                    .xsmall()
+                    .disabled(loading)
+                    .label(if loading {
+                        "Scanning monitors…"
+                    } else {
+                        "Refresh monitors"
+                    })
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.send(Command::RefreshMonitors);
+                        cx.notify();
+                    }));
+
+                let mut form = v_flex()
+                    .gap_2()
+                    .child(self.field_row("Monitor", monitor_chips, cx))
+                    .child(self.field_row("Control", feature_chips, cx))
+                    .child(self.field_row("Mode", mode_chips, cx));
+
+                match mode.as_str() {
+                    "step" => {
+                        let cur_delta = action
+                            .fields
+                            .get("delta")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0);
+                        let quick = h_flex().gap_1().flex_wrap().children(
+                            [-20i64, -10, -5, 5, 10, 20].into_iter().map(|d| {
+                                let label = if d > 0 {
+                                    format!("+{d}%")
+                                } else {
+                                    format!("{d}%")
+                                };
+                                self.chip(
+                                    id(&format!("step-{d}")),
+                                    label,
+                                    cur_delta == d,
+                                    (trigger, index),
+                                    cx,
+                                    move |action| {
+                                        action.fields.insert("delta".into(), json!(d));
+                                        true
+                                    },
+                                )
+                                .into_any_element()
+                            }),
+                        );
+                        let delta_str = if cur_delta == 0 {
+                            String::new()
+                        } else {
+                            cur_delta.to_string()
+                        };
+                        let custom = self.custom_text_input(
+                            format!("{}:{index}:mb-delta", trigger.as_str()),
+                            &delta_str,
+                            "e.g. 10 or -15",
+                            window,
+                            cx,
+                            move |app, text| {
+                                if let Ok(v) =
+                                    text.trim().trim_end_matches('%').trim().parse::<i64>()
+                                    && v != 0
+                                    && (-100..=100).contains(&v)
+                                {
+                                    app.edit_action(trigger, index, |action| {
+                                        action.fields.insert("delta".into(), json!(v));
+                                        true
+                                    });
+                                }
+                            },
+                        );
+                        form = form
+                            .child(self.field_row("Step size", quick, cx))
+                            .child(self.field_row("Custom step (-100 to 100)", custom, cx));
+                    }
+                    "set" => {
+                        let cur_val = action.fields.get("value").and_then(Value::as_i64);
+                        let quick = h_flex().gap_1().flex_wrap().children(
+                            [0i64, 25, 50, 75, 100].into_iter().map(|v| {
+                                self.chip(
+                                    id(&format!("set-{v}")),
+                                    format!("{v}%"),
+                                    cur_val == Some(v),
+                                    (trigger, index),
+                                    cx,
+                                    move |action| {
+                                        action.fields.insert("value".into(), json!(v));
+                                        true
+                                    },
+                                )
+                                .into_any_element()
+                            }),
+                        );
+                        let val_str = cur_val.map(|v| v.to_string()).unwrap_or_default();
+                        let custom = self.custom_text_input(
+                            format!("{}:{index}:mb-val", trigger.as_str()),
+                            &val_str,
+                            "0 to 100",
+                            window,
+                            cx,
+                            move |app, text| {
+                                if let Ok(v) =
+                                    text.trim().trim_end_matches('%').trim().parse::<i64>()
+                                    && (0..=100).contains(&v)
+                                {
+                                    app.edit_action(trigger, index, |action| {
+                                        action.fields.insert("value".into(), json!(v));
+                                        true
+                                    });
+                                }
+                            },
+                        );
+                        form = form
+                            .child(self.field_row("Level", quick, cx))
+                            .child(self.field_row("Custom level (0 to 100)", custom, cx));
+                    }
+                    "cycle" => {
+                        let presets = parse_percent_presets(action.fields.get("presets"));
+                        let quick = h_flex()
+                            .gap_1()
+                            .flex_wrap()
+                            .child(self.chip(
+                                id("cyc-20-80"),
+                                "20% ↔ 80%",
+                                presets == [20, 80],
+                                (trigger, index),
+                                cx,
+                                |action| {
+                                    action.fields.insert("presets".into(), json!([20, 80]));
+                                    true
+                                },
+                            ))
+                            .child(self.chip(
+                                id("cyc-15-50-90"),
+                                "15% ↔ 50% ↔ 90%",
+                                presets == [15, 50, 90],
+                                (trigger, index),
+                                cx,
+                                |action| {
+                                    action.fields.insert("presets".into(), json!([15, 50, 90]));
+                                    true
+                                },
+                            ))
+                            .child(self.chip(
+                                id("cyc-10-60"),
+                                "10% ↔ 60%",
+                                presets == [10, 60],
+                                (trigger, index),
+                                cx,
+                                |action| {
+                                    action.fields.insert("presets".into(), json!([10, 60]));
+                                    true
+                                },
+                            ));
+                        let list_str = presets
+                            .iter()
+                            .map(u8::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let custom = self.custom_text_input(
+                            format!("{}:{index}:mb-presets", trigger.as_str()),
+                            &list_str,
+                            "e.g. 20, 80 or 15, 50, 90",
+                            window,
+                            cx,
+                            move |app, text| {
+                                let vals: Vec<u8> = text
+                                    .split(',')
+                                    .filter_map(|part| {
+                                        part.trim()
+                                            .trim_end_matches('%')
+                                            .trim()
+                                            .parse::<i64>()
+                                            .ok()
+                                            .map(|n| n.clamp(0, 100) as u8)
+                                    })
+                                    .collect();
+                                if vals.len() >= 2 {
+                                    app.edit_action(trigger, index, |action| {
+                                        action.fields.insert("presets".into(), json!(vals));
+                                        true
+                                    });
+                                }
+                            },
+                        );
+                        form = form
+                            .child(self.field_row("Presets", quick, cx))
+                            .child(self.field_row("Custom levels (comma-separated)", custom, cx));
+                    }
+                    _ => {}
+                }
+
+                form.child(note(
+                    &p,
+                    "Works on external monitors with DDC/CI enabled (not built-in laptop screens).",
+                ))
+                .child(refresh)
+                .into_any_element()
+            }
             "bash_script" => {
                 let input = self.text_field(
                     (trigger, index),
@@ -1257,6 +1834,240 @@ impl OctoPadApp {
                         &p,
                         "POSTs an empty JSON body to this URL. The URL is the secret: no token is sent.",
                     ))
+                    .into_any_element()
+            }
+            "http_request" => {
+                use octopad_core::actions::url::validate_http_url;
+                let method = match action.str_field("method").trim() {
+                    "" => "POST".to_string(),
+                    m => m.to_ascii_uppercase(),
+                };
+                let method_chips = h_flex().gap_1().flex_wrap().children(
+                    ["POST", "GET", "PUT", "PATCH", "DELETE"]
+                        .into_iter()
+                        .map(|m| {
+                            self.chip(
+                                id(&format!("http-{m}")),
+                                m,
+                                method == m,
+                                (trigger, index),
+                                cx,
+                                move |action| {
+                                    action.fields.insert("method".into(), json!(m));
+                                    true
+                                },
+                            )
+                            .into_any_element()
+                        }),
+                );
+                let url_raw = action.str_field("url");
+                let url_err = if url_raw.trim().is_empty() {
+                    None
+                } else {
+                    validate_http_url(url_raw).err()
+                };
+                let url_input = self.custom_text_input(
+                    format!("{}:{index}:http-url", trigger.as_str()),
+                    url_raw,
+                    "https://discord.com/api/webhooks/... or http://192.168.x.x/...",
+                    window,
+                    cx,
+                    move |app, text| {
+                        app.edit_action(trigger, index, |action| {
+                            action.fields.insert("url".into(), json!(text));
+                            true
+                        });
+                    },
+                );
+                let sends_body = matches!(method.as_str(), "POST" | "PUT" | "PATCH");
+                let body_format = if action.str_field("bodyFormat").eq_ignore_ascii_case("text") {
+                    "text"
+                } else {
+                    "json"
+                };
+                let body_raw = action.str_field("body");
+                let json_err = if sends_body && body_format == "json" && !body_raw.trim().is_empty()
+                {
+                    serde_json::from_str::<Value>(body_raw)
+                        .err()
+                        .map(|e| format!("Invalid JSON: {e}"))
+                } else {
+                    None
+                };
+
+                let mut form = v_flex()
+                    .gap_2()
+                    .child(self.field_row("Method", method_chips, cx))
+                    .child(self.field_row("URL", url_input, cx));
+                if let Some(err) = url_err {
+                    form = form.child(div().text_xs().text_color(p.color(p.warn)).child(err));
+                }
+                if sends_body {
+                    let fmt_chips = h_flex()
+                        .gap_1()
+                        .child(self.chip(
+                            id("fmt-json"),
+                            "JSON",
+                            body_format == "json",
+                            (trigger, index),
+                            cx,
+                            |action| {
+                                action.fields.insert("bodyFormat".into(), json!("json"));
+                                true
+                            },
+                        ))
+                        .child(self.chip(
+                            id("fmt-text"),
+                            "Plain text",
+                            body_format == "text",
+                            (trigger, index),
+                            cx,
+                            |action| {
+                                action.fields.insert("bodyFormat".into(), json!("text"));
+                                true
+                            },
+                        ));
+                    let body_input = self.custom_textarea(
+                        (trigger, index),
+                        "body",
+                        r#"{"content": "Hello from OctoPad"}"#,
+                        body_raw,
+                        window,
+                        cx,
+                    );
+                    form = form
+                        .child(self.field_row("Body format", fmt_chips, cx))
+                        .child(self.field_row("Body (optional)", body_input, cx));
+                    if let Some(err) = json_err {
+                        form = form.child(div().text_xs().text_color(p.color(p.warn)).child(err));
+                    }
+                }
+
+                // Advanced: Custom headers + Timeout
+                let headers = action.array_field("headers");
+                let mut header_rows = v_flex().gap_1();
+                for (hi, item) in headers.iter().enumerate() {
+                    let k_val = item.get("key").and_then(Value::as_str).unwrap_or_default();
+                    let v_val = item
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let key_input = self.custom_text_input(
+                        format!("{}:{index}:hdr-k-{hi}", trigger.as_str()),
+                        k_val,
+                        "Header (e.g. Authorization)",
+                        window,
+                        cx,
+                        move |app, text| {
+                            app.edit_action(trigger, index, |action| {
+                                let mut list = action.array_field("headers");
+                                if let Some(obj) = list.get_mut(hi).and_then(Value::as_object_mut) {
+                                    obj.insert("key".into(), json!(text));
+                                    action.fields.insert("headers".into(), Value::Array(list));
+                                    return true;
+                                }
+                                false
+                            });
+                        },
+                    );
+                    let val_input = self.custom_text_input(
+                        format!("{}:{index}:hdr-v-{hi}", trigger.as_str()),
+                        v_val,
+                        "Value",
+                        window,
+                        cx,
+                        move |app, text| {
+                            app.edit_action(trigger, index, |action| {
+                                let mut list = action.array_field("headers");
+                                if let Some(obj) = list.get_mut(hi).and_then(Value::as_object_mut) {
+                                    obj.insert("value".into(), json!(text));
+                                    action.fields.insert("headers".into(), Value::Array(list));
+                                    return true;
+                                }
+                                false
+                            });
+                        },
+                    );
+                    let remove_btn = Button::new(id(&format!("hdr-rm-{hi}")))
+                        .ghost()
+                        .xsmall()
+                        .label("×")
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.edit_action(trigger, index, |action| {
+                                let mut list = action.array_field("headers");
+                                if hi < list.len() {
+                                    list.remove(hi);
+                                    action.fields.insert("headers".into(), Value::Array(list));
+                                    return true;
+                                }
+                                false
+                            });
+                            cx.notify();
+                        }));
+                    header_rows = header_rows.child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(div().flex_1().child(key_input))
+                            .child(div().flex_1().child(val_input))
+                            .child(remove_btn),
+                    );
+                }
+                let add_hdr = Button::new(id("hdr-add"))
+                    .outline()
+                    .xsmall()
+                    .label("+ Add header")
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.edit_action(trigger, index, |action| {
+                            let mut list = action.array_field("headers");
+                            list.push(json!({"key": "", "value": ""}));
+                            action.fields.insert("headers".into(), Value::Array(list));
+                            true
+                        });
+                        cx.notify();
+                    }));
+                let timeout_str = action
+                    .fields
+                    .get("timeoutSecs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(10)
+                    .to_string();
+                let timeout_input = self.custom_text_input(
+                    format!("{}:{index}:http-timeout", trigger.as_str()),
+                    &timeout_str,
+                    "1 to 60",
+                    window,
+                    cx,
+                    move |app, text| {
+                        if let Ok(secs) = text.trim().parse::<u64>()
+                            && (1..=60).contains(&secs)
+                        {
+                            app.edit_action(trigger, index, |action| {
+                                action.fields.insert("timeoutSecs".into(), json!(secs));
+                                true
+                            });
+                        }
+                    },
+                );
+
+                form.child(h_flex().child(self.advanced_toggle(id("advanced"), cx)))
+                    .when(self.advanced, |form| {
+                        form.child(
+                            self.field_row(
+                                "Custom headers (values hidden from logs)",
+                                v_flex()
+                                    .gap_1()
+                                    .child(header_rows)
+                                    .child(h_flex().child(add_hdr)),
+                                cx,
+                            ),
+                        )
+                        .child(self.field_row(
+                            "Timeout (seconds, 1 to 60)",
+                            timeout_input,
+                            cx,
+                        ))
+                    })
                     .into_any_element()
             }
             _ => div().when(false, |d| d).into_any_element(),

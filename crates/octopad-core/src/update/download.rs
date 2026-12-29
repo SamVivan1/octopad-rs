@@ -118,6 +118,7 @@ fn stream(
                 method: Method::Get,
                 url,
                 bearer: None,
+                headers: &[],
                 body: None,
                 timeout: TIMEOUT,
                 https_only: true,

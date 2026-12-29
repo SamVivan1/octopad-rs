@@ -40,8 +40,14 @@ impl SystemActions for UnsupportedPlatform {
     fn screenshot(&mut self) -> ActionResult {
         self.no("Screenshots")
     }
-    fn launch(&mut self, _: &str) -> ActionResult {
+    fn launch(&mut self, _: &str, _: &str, _: bool) -> ActionResult {
         self.no("Launching applications")
+    }
+    fn open_url(&mut self, _: &str) -> ActionResult {
+        self.no("Opening URLs")
+    }
+    fn paste_text(&mut self, _: &str, _: bool, _: bool, _: bool) -> ActionResult {
+        self.no("Clipboard paste")
     }
     fn switch_output(&mut self, _: &str) -> ActionResult {
         self.no("Audio output switching")
@@ -57,6 +63,15 @@ impl SystemActions for UnsupportedPlatform {
     }
     fn set_monitor_input(&mut self, _: Option<&str>, _: u8) -> ActionResult {
         self.no("Monitor input switching")
+    }
+    fn adjust_monitor_vcp(
+        &mut self,
+        _: Option<&str>,
+        _: bool,
+        _: crate::platform::monitor::MonitorFeature,
+        _: &crate::platform::monitor::MonitorVcpMode,
+    ) -> ActionResult {
+        self.no("Monitor brightness control")
     }
     fn script(&mut self, _: &str) -> ActionResult {
         self.no("Scripts")

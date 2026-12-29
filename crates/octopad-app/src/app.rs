@@ -280,7 +280,11 @@ impl OctoPadApp {
         cx: &mut Context<Self>,
         wake: std::sync::mpsc::Receiver<WakeKind>,
     ) -> Self {
-        let core = Core::start(CoreOptions::default());
+        let hardware = std::env::var_os("OCTOPAD_NO_HARDWARE").is_none();
+        let core = Core::start(CoreOptions {
+            hardware,
+            ..CoreOptions::default()
+        });
         let snapshot = core.snapshot();
         // The saved Dark / Light / System choice; System follows Windows live.
         crate::theme::apply(snapshot.theme, cx);

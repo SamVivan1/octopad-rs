@@ -51,13 +51,17 @@ pub(crate) enum HudIcon {
     SkipPrev,
     Music,
     Monitor,
+    Sun,
     House,
     Webhook,
+    Send,
+    Globe,
     Terminal,
     Screenshot,
     Lock,
     Keyboard,
     Type,
+    ClipboardPaste,
     AppWindow,
     Timer,
     Zap,
@@ -65,7 +69,7 @@ pub(crate) enum HudIcon {
 
 impl HudIcon {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 24] = [
+    pub(crate) const ALL: [Self; 28] = [
         Self::OctoPad,
         Self::Layers,
         Self::SwitchHost,
@@ -80,13 +84,17 @@ impl HudIcon {
         Self::SkipPrev,
         Self::Music,
         Self::Monitor,
+        Self::Sun,
         Self::House,
         Self::Webhook,
+        Self::Send,
+        Self::Globe,
         Self::Terminal,
         Self::Screenshot,
         Self::Lock,
         Self::Keyboard,
         Self::Type,
+        Self::ClipboardPaste,
         Self::AppWindow,
         Self::Timer,
         Self::Zap,
@@ -109,13 +117,17 @@ impl HudIcon {
             Self::SkipPrev => IconName::SkipBack,
             Self::Music => IconName::Music,
             Self::Monitor => IconName::Monitor,
+            Self::Sun => IconName::SunMedium,
             Self::House => IconName::House,
             Self::Webhook => IconName::Webhook,
+            Self::Send => IconName::Send,
+            Self::Globe => IconName::Globe,
             Self::Terminal => IconName::SquareTerminal,
             Self::Screenshot => IconName::Camera,
             Self::Lock => IconName::Lock,
             Self::Keyboard => IconName::Keyboard,
             Self::Type => IconName::Type,
+            Self::ClipboardPaste => IconName::ClipboardPaste,
             Self::AppWindow => IconName::AppWindow,
             Self::Timer => IconName::Timer,
             Self::Zap => IconName::Zap,
@@ -149,12 +161,16 @@ fn icon_for_hint(hint: &str, detail_lower: &str) -> HudIcon {
         "screenshot_interactive" => HudIcon::Screenshot,
         "lock_screen" => HudIcon::Lock,
         "monitor_input" => HudIcon::Monitor,
+        "monitor_brightness" => HudIcon::Sun,
         "audio_output" => HudIcon::VolumeUp,
         "home_assistant" => HudIcon::House,
         "ha_webhook" => HudIcon::Webhook,
+        "http_request" => HudIcon::Send,
+        "open_url" => HudIcon::Globe,
         "launch_app" => HudIcon::AppWindow,
         "shortcut" => HudIcon::Keyboard,
         "text" => HudIcon::Type,
+        "clipboard_paste" => HudIcon::ClipboardPaste,
         "media" => HudIcon::Music,
         "delay" => HudIcon::Timer,
         "mode_toggle" => HudIcon::Layers,
@@ -207,6 +223,8 @@ pub(crate) struct CheatTile {
 fn short_action_label(action: &Action) -> String {
     if action.is("text") {
         "Text".to_string()
+    } else if action.is("clipboard_paste") {
+        "Paste".to_string()
     } else if action.is("system_action") {
         match action.str_field("presetId") {
             "mic_toggle_mute" => "Mic mute".into(),

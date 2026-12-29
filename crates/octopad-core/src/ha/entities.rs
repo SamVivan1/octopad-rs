@@ -318,6 +318,7 @@ pub fn fetch(http: &dyn Http, creds: &Credentials, forced: bool) -> Result<Vec<H
             method: Method::Get,
             url: &url,
             bearer: Some(&creds.token),
+            headers: &[],
             body: None,
             https_only: false,
             user_agent: None,

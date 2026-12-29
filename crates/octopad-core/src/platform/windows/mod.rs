@@ -1,6 +1,7 @@
 //! Windows implementation of [`SystemActions`]: `SendInput`, Core Audio,
 //! `IPolicyConfig`, the shell and `cmd.exe`.
 
+mod focus;
 mod monitor;
 
 use std::mem::size_of;
@@ -336,7 +337,10 @@ impl SystemActions for WindowsSystem {
             Err(err) => ActionResult::fail(format!("Failed to open the screenshot tool: {err}")),
         }
     }
-    fn launch(&mut self, target: &str) -> ActionResult {
+    fn launch(&mut self, target: &str, app_name: &str, focus_if_running: bool) -> ActionResult {
+        if focus_if_running && let Some(focused) = focus::focus_existing_window(target, app_name) {
+            return ActionResult::ok(format!("Focused {focused}"));
+        }
         let path = if Path::new(target).exists() {
             PathBuf::from(target)
         } else if let Some(found) = find_on_path(target) {
@@ -368,6 +372,65 @@ impl SystemActions for WindowsSystem {
             ))
         }
     }
+    fn open_url(&mut self, url: &str) -> ActionResult {
+        let label = crate::actions::url::summarize_url(url);
+        // SAFETY: valid NUL-terminated wide strings for the call's duration.
+        let code = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                &HSTRING::from(url),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            )
+        };
+        if code.0 as isize > 32 {
+            ActionResult::ok(format!("Opened {label}"))
+        } else {
+            ActionResult::fail(format!(
+                "Failed to open {label}: shell error {}",
+                code.0 as isize
+            ))
+        }
+    }
+    fn paste_text(
+        &mut self,
+        text: &str,
+        restore_clipboard: bool,
+        press_enter: bool,
+        ctrl_shift_v: bool,
+    ) -> ActionResult {
+        let previous = if restore_clipboard {
+            read_clipboard_text()
+        } else {
+            None
+        };
+        if let Err(err) = write_clipboard_text(text) {
+            return ActionResult::fail(format!("Clipboard copy failed: {err}"));
+        }
+        let mods: Vec<String> = if ctrl_shift_v {
+            vec!["ctrl".into(), "shift".into()]
+        } else {
+            vec!["ctrl".into()]
+        };
+        let paste_res = self.shortcut(&mods, "v");
+        if !paste_res.ok {
+            if let Some(prev) = previous {
+                let _ = write_clipboard_text(&prev);
+            }
+            return paste_res;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        if press_enter {
+            let _ = self.shortcut(&[], "ENTER");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if let Some(prev) = previous {
+            let _ = write_clipboard_text(&prev);
+        }
+        ActionResult::ok("Text pasted")
+    }
     fn switch_output(&mut self, device_id: &str) -> ActionResult {
         if device_id.is_empty() {
             return ActionResult::fail("No audio output id provided");
@@ -388,6 +451,15 @@ impl SystemActions for WindowsSystem {
     }
     fn set_monitor_input(&mut self, monitor_id: Option<&str>, code: u8) -> ActionResult {
         monitor::set_input(monitor_id, code)
+    }
+    fn adjust_monitor_vcp(
+        &mut self,
+        monitor_id: Option<&str>,
+        all_monitors: bool,
+        feature: crate::platform::monitor::MonitorFeature,
+        mode: &crate::platform::monitor::MonitorVcpMode,
+    ) -> ActionResult {
+        monitor::adjust_vcp(monitor_id, all_monitors, feature, mode)
     }
     fn script(&mut self, script: &str) -> ActionResult {
         use std::os::windows::process::CommandExt;
@@ -410,6 +482,87 @@ impl SystemActions for WindowsSystem {
             Err(err) => ActionResult::fail(format!("Action execution error: {err}")),
         }
     }
+}
+
+struct ClipboardGuard;
+
+impl Drop for ClipboardGuard {
+    fn drop(&mut self) {
+        // SAFETY: constructed only after `OpenClipboard` succeeded.
+        unsafe {
+            let _ = windows::Win32::System::DataExchange::CloseClipboard();
+        }
+    }
+}
+
+fn open_clipboard() -> Result<ClipboardGuard, String> {
+    use windows::Win32::System::DataExchange::OpenClipboard;
+    for attempt in 0..5 {
+        // SAFETY: null owner opens clipboard for the current task.
+        if unsafe { OpenClipboard(None) }.is_ok() {
+            return Ok(ClipboardGuard);
+        }
+        if attempt < 4 {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    }
+    Err("Clipboard is busy".into())
+}
+
+fn read_clipboard_text() -> Option<String> {
+    use windows::Win32::System::DataExchange::GetClipboardData;
+    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+
+    let _guard = open_clipboard().ok()?;
+    // SAFETY: clipboard is open and guarded; handle is owned by the system.
+    unsafe {
+        let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+        let hglobal = windows::Win32::Foundation::HGLOBAL(handle.0);
+        let ptr = GlobalLock(hglobal) as *const u16;
+        if ptr.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(ptr, len);
+        let text = String::from_utf16_lossy(slice);
+        let _ = GlobalUnlock(hglobal);
+        Some(text)
+    }
+}
+
+fn write_clipboard_text(text: &str) -> Result<(), String> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+
+    let _guard = open_clipboard()?;
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    wide.push(0);
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+
+    // SAFETY: allocates movable global memory, copies NUL-terminated UTF-16,
+    // hands ownership to the clipboard on success or frees it on failure.
+    unsafe {
+        EmptyClipboard().map_err(|e| e.to_string())?;
+        let mem = GlobalAlloc(GMEM_MOVEABLE, byte_len).map_err(|e| e.to_string())?;
+        let dst = GlobalLock(mem) as *mut u16;
+        if dst.is_null() {
+            let _ = GlobalFree(Some(mem));
+            return Err("Failed to lock clipboard buffer".into());
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+        let _ = GlobalUnlock(mem);
+        if SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0))).is_err() {
+            let _ = GlobalFree(Some(mem));
+            return Err("Failed to write clipboard data".into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -442,7 +595,7 @@ mod launch_tests {
 
     #[test]
     fn a_missing_target_is_refused_by_name() {
-        let result = WindowsSystem::new().launch("definitely-not-an-app-xyz");
+        let result = WindowsSystem::new().launch("definitely-not-an-app-xyz", "", false);
         assert_eq!(
             result,
             ActionResult::fail("Could not find or launch application: definitely-not-an-app-xyz")
@@ -463,7 +616,8 @@ mod launch_tests {
     #[test]
     #[ignore = "opens a real window (Notepad) and closes it again"]
     fn launches_a_real_program() {
-        let result = WindowsSystem::new().launch("C:\\Windows\\System32\\notepad.exe");
+        let result =
+            WindowsSystem::new().launch("C:\\Windows\\System32\\notepad.exe", "Notepad", false);
         assert_eq!(result, ActionResult::ok("Launched notepad.exe"));
         std::thread::sleep(std::time::Duration::from_secs(2));
         let _ = Command::new("taskkill")

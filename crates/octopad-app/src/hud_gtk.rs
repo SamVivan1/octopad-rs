@@ -443,6 +443,48 @@ fn draw_icon(
             cr.line_to(12.0, 20.5);
             let _ = cr.stroke();
         }
+        HudIcon::Sun => {
+            cr.arc(12.0, 12.0, 4.0, 0.0, 2.0 * PI);
+            let _ = cr.stroke();
+            for i in 0..8 {
+                let angle = (i as f64) * PI / 4.0;
+                cr.move_to(12.0 + 7.2 * angle.cos(), 12.0 + 7.2 * angle.sin());
+                cr.line_to(12.0 + 9.6 * angle.cos(), 12.0 + 9.6 * angle.sin());
+            }
+            let _ = cr.stroke();
+        }
+        HudIcon::Globe => {
+            cr.arc(12.0, 12.0, 8.5, 0.0, 2.0 * PI);
+            let _ = cr.stroke();
+            cr.move_to(3.5, 12.0);
+            cr.line_to(20.5, 12.0);
+            cr.move_to(12.0, 3.5);
+            cr.curve_to(8.5, 7.5, 8.5, 16.5, 12.0, 20.5);
+            cr.move_to(12.0, 3.5);
+            cr.curve_to(15.5, 7.5, 15.5, 16.5, 12.0, 20.5);
+            let _ = cr.stroke();
+        }
+        HudIcon::Send => {
+            cr.move_to(21.0, 3.5);
+            cr.line_to(10.0, 14.5);
+            cr.move_to(21.0, 3.5);
+            cr.line_to(14.5, 20.5);
+            cr.line_to(10.0, 14.5);
+            cr.line_to(3.5, 9.5);
+            cr.close_path();
+            let _ = cr.stroke();
+        }
+        HudIcon::ClipboardPaste => {
+            rounded_rect(cr, 5.0, 5.0, 14.0, 16.0, 2.0);
+            let _ = cr.stroke();
+            rounded_rect(cr, 9.0, 3.0, 6.0, 3.5, 1.0);
+            let _ = cr.stroke();
+            cr.move_to(8.5, 11.5);
+            cr.line_to(15.5, 11.5);
+            cr.move_to(8.5, 15.5);
+            cr.line_to(13.0, 15.5);
+            let _ = cr.stroke();
+        }
         HudIcon::House => {
             cr.move_to(3.0, 10.5);
             cr.line_to(12.0, 3.0);

@@ -8,6 +8,138 @@ use crate::actions::MonitorInputOption;
 
 /// MCCS Virtual Control Panel feature code for Input Source Select.
 pub const VCP_INPUT_SOURCE: u8 = 0x60;
+/// MCCS Virtual Control Panel feature code for Luminance / Brightness.
+pub const VCP_BRIGHTNESS: u8 = 0x10;
+/// MCCS Virtual Control Panel feature code for Contrast.
+pub const VCP_CONTRAST: u8 = 0x12;
+
+/// Continuous DDC/CI feature adjustable via `monitor_brightness`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MonitorFeature {
+    #[default]
+    Brightness,
+    Contrast,
+}
+
+impl MonitorFeature {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Brightness => "brightness",
+            Self::Contrast => "contrast",
+        }
+    }
+
+    pub fn vcp_code(self) -> u8 {
+        match self {
+            Self::Brightness => VCP_BRIGHTNESS,
+            Self::Contrast => VCP_CONTRAST,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Brightness => "Brightness",
+            Self::Contrast => "Contrast",
+        }
+    }
+
+    pub fn parse(text: &str) -> Self {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "contrast" => Self::Contrast,
+            _ => Self::Brightness,
+        }
+    }
+}
+
+/// Current and maximum raw values reported by a monitor for a continuous VCP
+/// feature (`0x10` brightness, `0x12` contrast).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VcpContinuous {
+    pub current: u16,
+    pub max: u16,
+}
+
+impl VcpContinuous {
+    /// Normalize `current / max` to `0..=100%` with rounding.
+    pub fn percent(self) -> u8 {
+        if self.max == 0 {
+            return self.current.min(100) as u8;
+        }
+        let scaled =
+            (u32::from(self.current) * 100 + u32::from(self.max) / 2) / u32::from(self.max);
+        scaled.min(100) as u8
+    }
+
+    /// Convert a `0..=100%` value back to the monitor's raw `0..=max` range.
+    pub fn raw_for_percent(percent: u8, max: u16) -> u16 {
+        let clamped = u32::from(percent.min(100));
+        if max == 0 {
+            return clamped as u16;
+        }
+        let raw = (clamped * u32::from(max) + 50) / 100;
+        raw.min(u32::from(max)) as u16
+    }
+}
+
+/// Adjustment mode for `monitor_brightness`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MonitorVcpMode {
+    Step(i32),
+    Set(u8),
+    Cycle(Vec<u8>),
+}
+
+/// Apply a relative percentage delta and clamp safely to `0..=100`.
+pub fn clamp_step_percent(current_pct: u8, delta: i32) -> u8 {
+    (i32::from(current_pct.min(100)) + delta).clamp(0, 100) as u8
+}
+
+/// Pick the next preset percentage in a cycle list, matching `current_pct`
+/// within a `<= 2%` tolerance to absorb rounding on non-100-max monitors.
+pub fn next_preset_percent(presets: &[u8], current_pct: Option<u8>) -> Option<u8> {
+    if presets.is_empty() {
+        return None;
+    }
+    let first = presets[0].min(100);
+    if presets.len() == 1 {
+        return Some(first);
+    }
+    let next_idx = current_pct
+        .and_then(|current| {
+            let current = current.min(100);
+            presets
+                .iter()
+                .position(|&preset| preset.min(100).abs_diff(current) <= 2)
+        })
+        .map_or(0, |pos| (pos + 1) % presets.len());
+    Some(presets[next_idx].min(100))
+}
+
+/// Parse a JSON array of percentage presets (numbers or numeric strings),
+/// clamping each entry to `0..=100`.
+pub fn parse_percent_presets(action_val: Option<&Value>) -> Vec<u8> {
+    let Some(items) = action_val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Value::Number(n) => n.as_i64().map(|v| v.clamp(0, 100) as u8).or_else(|| {
+                n.as_f64()
+                    .filter(|f| f.is_finite())
+                    .map(|f| f.round().clamp(0.0, 100.0) as u8)
+            }),
+            Value::String(s) => s
+                .trim()
+                .trim_end_matches('%')
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .map(|v| v.clamp(0, 100) as u8),
+            _ => None,
+        })
+        .collect()
+}
 
 /// Common MCCS VCP `0x60` codes shown when a monitor does not advertise its
 /// own capabilities list.
@@ -238,5 +370,83 @@ mod tests {
             next_input_in_cycle(&inputs[..1], Some(0x12)),
             Some((0x0f, "DisplayPort-1".into()))
         );
+    }
+
+    #[test]
+    fn continuous_vcp_scales_percent_and_raw_ranges() {
+        assert_eq!(
+            VcpContinuous {
+                current: 50,
+                max: 100
+            }
+            .percent(),
+            50
+        );
+        assert_eq!(
+            VcpContinuous {
+                current: 100,
+                max: 200
+            }
+            .percent(),
+            50
+        );
+        assert_eq!(
+            VcpContinuous {
+                current: 64,
+                max: 255
+            }
+            .percent(),
+            25
+        );
+        assert_eq!(
+            VcpContinuous {
+                current: 150,
+                max: 100
+            }
+            .percent(),
+            100
+        );
+        assert_eq!(
+            VcpContinuous {
+                current: 42,
+                max: 0
+            }
+            .percent(),
+            42
+        );
+        assert_eq!(VcpContinuous::raw_for_percent(50, 200), 100);
+        assert_eq!(VcpContinuous::raw_for_percent(25, 255), 64);
+        assert_eq!(VcpContinuous::raw_for_percent(120, 60), 60);
+        assert_eq!(VcpContinuous::raw_for_percent(75, 0), 75);
+    }
+
+    #[test]
+    fn monitor_feature_step_and_preset_cycling() {
+        assert_eq!(MonitorFeature::parse("contrast"), MonitorFeature::Contrast);
+        assert_eq!(
+            MonitorFeature::parse("BRIGHTNESS"),
+            MonitorFeature::Brightness
+        );
+        assert_eq!(MonitorFeature::parse("other"), MonitorFeature::Brightness);
+        assert_eq!(MonitorFeature::Brightness.vcp_code(), 0x10);
+        assert_eq!(MonitorFeature::Contrast.vcp_code(), 0x12);
+
+        assert_eq!(clamp_step_percent(95, 10), 100);
+        assert_eq!(clamp_step_percent(5, -10), 0);
+        assert_eq!(clamp_step_percent(40, 15), 55);
+
+        assert_eq!(next_preset_percent(&[], Some(20)), None);
+        assert_eq!(next_preset_percent(&[50], Some(20)), Some(50));
+        // Rounding tolerance <= 2%
+        assert_eq!(next_preset_percent(&[20, 80], Some(22)), Some(80));
+        assert_eq!(next_preset_percent(&[20, 80], Some(79)), Some(20));
+        assert_eq!(next_preset_percent(&[20, 80], Some(50)), Some(20));
+        assert_eq!(next_preset_percent(&[15, 50, 90], None), Some(15));
+
+        assert_eq!(
+            parse_percent_presets(Some(&json!([20, "80%", -5, 150, "bad"]))),
+            vec![20, 80, 0, 100]
+        );
+        assert!(parse_percent_presets(None).is_empty());
     }
 }

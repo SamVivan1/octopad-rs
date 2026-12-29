@@ -49,6 +49,14 @@ impl Runner for &Fake {
         self.answers.get(&line).cloned().unwrap_or_else(|| ok(""))
     }
 
+    fn run_stdin_detached(&self, argv: &[&str], input: &str) -> Result<(), String> {
+        self.ran
+            .lock()
+            .unwrap()
+            .push(format!("{} << {}", argv.join(" "), input));
+        Ok(())
+    }
+
     fn spawn(&self, argv: &[&str]) -> Result<(), String> {
         self.spawned.lock().unwrap().push(argv.join(" "));
         Ok(())
@@ -216,23 +224,24 @@ fn launching_tries_gtk_launch_then_gio_then_the_exec_line() {
     let gtk = Fake::with(&["gtk-launch", "gio"]);
     let mut s = LinuxSystem::with(&gtk, vec![dir.clone()]);
     assert_eq!(
-        s.launch("files.desktop").message,
+        s.launch("files.desktop", "Files", false).message,
         "Launched via gtk-launch: files"
     );
     assert_eq!(*gtk.spawned.lock().unwrap(), ["gtk-launch files"]);
     let gio = Fake::with(&["gio"]);
-    let r = LinuxSystem::with(&gio, vec![dir.clone()]).launch("files.desktop");
+    let r = LinuxSystem::with(&gio, vec![dir.clone()]).launch("files.desktop", "Files", false);
     assert!(r.message.starts_with("Launched via gio launch: "));
     let plain = Fake::with(&[]);
-    let r = LinuxSystem::with(&plain, vec![dir.clone()]).launch("files.desktop");
+    let r = LinuxSystem::with(&plain, vec![dir.clone()]).launch("files.desktop", "Files", false);
     assert_eq!(r.message, "Launched via direct shell exec: nautilus");
     assert_eq!(*plain.shelled.lock().unwrap(), ["nautilus"]);
-    let r = LinuxSystem::with(&plain, vec![dir.clone()]).launch("missing.desktop");
+    let r =
+        LinuxSystem::with(&plain, vec![dir.clone()]).launch("missing.desktop", "Missing", false);
     assert_eq!(
         r.message,
         "Could not find or launch application: missing.desktop"
     );
-    assert!(!system(&plain).launch("").ok);
+    assert!(!system(&plain).launch("", "", false).ok);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -304,4 +313,71 @@ fn switching_the_output_moves_the_playing_streams() {
     );
     assert!(!system(&Fake::with(&[])).switch_output("x").ok);
     assert!(!system(&f).switch_output("").ok);
+}
+
+#[test]
+fn open_url_uses_xdg_open_or_gio_and_redacts_query() {
+    let xdg = Fake::with(&["xdg-open"]);
+    let r = system(&xdg).open_url("https://github.com/org?token=secret");
+    assert_eq!(r, ActionResult::ok("Opened github.com"));
+    assert_eq!(
+        *xdg.ran.lock().unwrap(),
+        Vec::<String>::new(),
+        "uses spawn, not run"
+    );
+    assert_eq!(
+        *xdg.spawned.lock().unwrap(),
+        ["xdg-open https://github.com/org?token=secret"]
+    );
+
+    let gio = Fake::with(&["gio"]);
+    let r = system(&gio).open_url("obsidian://open?vault=Work");
+    assert_eq!(r, ActionResult::ok("Opened Obsidian link"));
+
+    let none = Fake::with(&[]);
+    assert!(!system(&none).open_url("https://example.com").ok);
+}
+
+#[test]
+fn paste_text_copies_pastes_optionally_enters_and_restores() {
+    let x =
+        Fake::with(&["xclip", "xdotool"]).answer("xclip -selection clipboard -o", ok("old clip"));
+    let r = system(&x).paste_text("hello\nworld", true, true, true);
+    assert_eq!(r, ActionResult::ok("Text pasted"));
+    let ran = x.ran.lock().unwrap().clone();
+    assert_eq!(ran[0], "xclip -selection clipboard -o");
+    assert_eq!(ran[1], "xclip -selection clipboard -in << hello\nworld");
+    assert_eq!(ran[2], "xdotool key --clearmodifiers ctrl+shift+v");
+    assert_eq!(ran[3], "xdotool key --clearmodifiers Return");
+    assert_eq!(ran[4], "xclip -selection clipboard -in << old clip");
+
+    let missing = Fake::with(&["xdotool"]);
+    assert!(!system(&missing).paste_text("hi", true, false, false).ok);
+}
+
+#[test]
+fn launch_focuses_window_nearest_cursor_before_spawning() {
+    let wmctrl_list = "\
+0x01000001 0 0    0    1920 1080 code.Code host Left VS Code
+0x02000002 0 1920 0    1920 1080 code.Code host Right VS Code
+";
+    let f = Fake::with(&["wmctrl", "xdotool", "gtk-launch"])
+        .answer("wmctrl -lxG", ok(wmctrl_list))
+        .answer("xdotool getmouselocation --shell", ok("X=2500\nY=400\n"));
+    let r = system(&f).launch("code.desktop", "VS Code", true);
+    assert_eq!(r, ActionResult::ok("Focused VS Code"));
+    assert!(
+        f.ran
+            .lock()
+            .unwrap()
+            .contains(&"wmctrl -i -a 0x02000002".to_string())
+    );
+    assert!(f.spawned.lock().unwrap().is_empty());
+
+    // focus_if_running=false always launches new window.
+    let f2 =
+        Fake::with(&["wmctrl", "xdotool", "gtk-launch"]).answer("wmctrl -lxG", ok(wmctrl_list));
+    let r2 = system(&f2).launch("code.desktop", "VS Code", false);
+    assert!(r2.ok && r2.message.contains("gtk-launch"));
+    assert_eq!(*f2.spawned.lock().unwrap(), ["gtk-launch code"]);
 }

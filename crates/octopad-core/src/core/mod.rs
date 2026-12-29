@@ -274,13 +274,16 @@ fn start_action_runner(
     use crate::actions::pad::ChannelPad;
 
     let report_to = subscribers.clone();
+    let live_ha = state.ha_rt.live();
+    let http = live_ha.http.clone();
     let runner = ActionRunner::spawn(
         system,
         Box::new(ChannelPad::new(
             commands.clone(),
             state.pad_connected.clone(),
         )),
-        Box::new(state.ha_rt.live()),
+        Box::new(live_ha),
+        http,
         Arc::new(move |event| broadcast(&report_to, Update::Event(event))),
     )
     .ok()?;

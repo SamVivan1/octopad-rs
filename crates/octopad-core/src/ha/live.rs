@@ -91,7 +91,13 @@ mod tests {
         fn screenshot(&mut self) -> ActionResult {
             ActionResult::fail("-")
         }
-        fn launch(&mut self, _: &str) -> ActionResult {
+        fn launch(&mut self, _: &str, _: &str, _: bool) -> ActionResult {
+            ActionResult::fail("-")
+        }
+        fn open_url(&mut self, _: &str) -> ActionResult {
+            ActionResult::fail("-")
+        }
+        fn paste_text(&mut self, _: &str, _: bool, _: bool, _: bool) -> ActionResult {
             ActionResult::fail("-")
         }
         fn switch_output(&mut self, _: &str) -> ActionResult {
@@ -107,6 +113,15 @@ mod tests {
             None
         }
         fn set_monitor_input(&mut self, _: Option<&str>, _: u8) -> ActionResult {
+            ActionResult::fail("-")
+        }
+        fn adjust_monitor_vcp(
+            &mut self,
+            _: Option<&str>,
+            _: bool,
+            _: crate::platform::monitor::MonitorFeature,
+            _: &crate::platform::monitor::MonitorVcpMode,
+        ) -> ActionResult {
             ActionResult::fail("-")
         }
         fn script(&mut self, _: &str) -> ActionResult {
@@ -141,6 +156,7 @@ mod tests {
             system: &mut system,
             pad: &mut pad,
             home_assistant: &mut ha,
+            http: http.as_ref(),
             sleep: &sleep,
         };
         let service = Action::new("home_assistant")

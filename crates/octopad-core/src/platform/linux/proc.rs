@@ -21,6 +21,9 @@ pub trait Runner: Send {
     fn has(&self, program: &str) -> bool;
     /// Run to completion (6 s limit). `Err` when it cannot start or hangs.
     fn run(&self, argv: &[&str]) -> Result<Output, String>;
+    /// Write `input` to `argv`'s stdin with stdout/stderr redirected to null
+    /// so clipboard daemons (`wl-copy`, `xclip`) do not hang on inherited pipes.
+    fn run_stdin_detached(&self, argv: &[&str], input: &str) -> Result<(), String>;
     /// Start and forget, in its own session so closing OctoPad does not kill it.
     fn spawn(&self, argv: &[&str]) -> Result<(), String>;
     /// `bash -c script`, detached.
@@ -105,6 +108,41 @@ impl Runner for SystemRunner {
             stdout,
             detail,
         })
+    }
+
+    fn run_stdin_detached(&self, argv: &[&str], input: &str) -> Result<(), String> {
+        use std::io::Write;
+        let (program, args) = argv.split_first().ok_or("no command")?;
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => format!("{program} not found"),
+                _ => error.to_string(),
+            })?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(input.as_bytes())
+                .map_err(|error| error.to_string())?;
+        }
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            match child.try_wait().map_err(|e| e.to_string())? {
+                Some(status) if status.success() => return Ok(()),
+                Some(status) => {
+                    return Err(format!("{program} exit {}", status.code().unwrap_or(-1)));
+                }
+                None if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{program} timed out"));
+                }
+                None => std::thread::sleep(Duration::from_millis(15)),
+            }
+        }
     }
 
     fn spawn(&self, argv: &[&str]) -> Result<(), String> {

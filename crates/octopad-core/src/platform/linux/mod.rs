@@ -479,14 +479,37 @@ impl<R: Runner> SystemActions for LinuxSystem<R> {
         }
     }
 
-    fn launch(&mut self, target: &str) -> ActionResult {
+    fn launch(&mut self, target: &str, app_name: &str, focus_if_running: bool) -> ActionResult {
         if target.is_empty() {
             return ActionResult::fail("Target desktop ID or path is empty");
         }
         let path = apps::locate(target, &self.app_dirs);
+        let parsed_desktop = path.as_ref().and_then(|p| {
+            std::fs::read(p)
+                .ok()
+                .and_then(|bytes| apps::parse(&String::from_utf8_lossy(&bytes)))
+        });
         let basename = std::path::Path::new(target)
             .file_name()
             .map_or_else(|| target.to_string(), |n| n.to_string_lossy().into_owned());
+        let display_name = if !app_name.trim().is_empty() {
+            app_name.trim().to_string()
+        } else if let Some(desktop) = &parsed_desktop {
+            desktop.name.clone()
+        } else {
+            basename
+                .strip_suffix(".desktop")
+                .unwrap_or(&basename)
+                .to_string()
+        };
+
+        if focus_if_running {
+            let tokens = focus_tokens(&basename, app_name, parsed_desktop.as_ref());
+            if !tokens.is_empty() && self.try_focus_window(&tokens) {
+                return ActionResult::ok(format!("Focused {display_name}"));
+            }
+        }
+
         if self.runner.has("gtk-launch") {
             let name = basename.strip_suffix(".desktop").unwrap_or(&basename);
             if self.runner.spawn(&["gtk-launch", name]).is_ok() {
@@ -498,10 +521,7 @@ impl<R: Runner> SystemActions for LinuxSystem<R> {
             if self.runner.has("gio") && self.runner.spawn(&["gio", "launch", &shown]).is_ok() {
                 return ActionResult::ok(format!("Launched via gio launch: {shown}"));
             }
-            if let Some(desktop) = std::fs::read(path)
-                .ok()
-                .and_then(|bytes| apps::parse(&String::from_utf8_lossy(&bytes)))
-            {
+            if let Some(desktop) = parsed_desktop {
                 return match self.runner.shell(&desktop.exec) {
                     Ok(()) => ActionResult::ok(format!(
                         "Launched via direct shell exec: {}",
@@ -512,6 +532,107 @@ impl<R: Runner> SystemActions for LinuxSystem<R> {
             }
         }
         ActionResult::fail(format!("Could not find or launch application: {target}"))
+    }
+
+    fn open_url(&mut self, url: &str) -> ActionResult {
+        let label = crate::actions::url::summarize_url(url);
+        if self.runner.has("xdg-open") {
+            return match self.runner.spawn(&["xdg-open", url]) {
+                Ok(()) => ActionResult::ok(format!("Opened {label}")),
+                Err(error) => ActionResult::fail(format!("Failed to open URL: {error}")),
+            };
+        }
+        if self.runner.has("gio") {
+            return match self.runner.spawn(&["gio", "open", url]) {
+                Ok(()) => ActionResult::ok(format!("Opened {label}")),
+                Err(error) => ActionResult::fail(format!("Failed to open URL: {error}")),
+            };
+        }
+        ActionResult::fail("Opening URLs on Linux requires `xdg-open` or `gio`")
+    }
+
+    fn paste_text(
+        &mut self,
+        text: &str,
+        restore_clipboard: bool,
+        press_enter: bool,
+        ctrl_shift_v: bool,
+    ) -> ActionResult {
+        let is_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+        let (copy_cmd, paste_cmd): (&[&str], Option<&[&str]>) = if is_wayland
+            && self.runner.has("wl-copy")
+        {
+            (
+                &["wl-copy"],
+                self.runner
+                    .has("wl-paste")
+                    .then_some(&["wl-paste", "--no-newline"][..]),
+            )
+        } else if self.runner.has("xclip") {
+            (
+                &["xclip", "-selection", "clipboard", "-in"],
+                Some(&["xclip", "-selection", "clipboard", "-o"][..]),
+            )
+        } else if self.runner.has("xsel") {
+            (
+                &["xsel", "--clipboard", "--input"],
+                Some(&["xsel", "--clipboard", "--output"][..]),
+            )
+        } else if self.runner.has("wl-copy") {
+            (
+                &["wl-copy"],
+                self.runner
+                    .has("wl-paste")
+                    .then_some(&["wl-paste", "--no-newline"][..]),
+            )
+        } else {
+            return ActionResult::fail(
+                "Clipboard paste on Linux requires `wl-clipboard` (Wayland), `xclip`, or `xsel` (X11).",
+            );
+        };
+
+        if self.injector().is_none() {
+            return ActionResult::fail(INJECTOR_HELP);
+        }
+
+        let previous = if restore_clipboard {
+            paste_cmd
+                .and_then(|cmd| self.runner.run(cmd).ok())
+                .filter(|out| out.ok)
+                .map(|out| out.stdout)
+        } else {
+            None
+        };
+
+        if let Err(err) = self.runner.run_stdin_detached(copy_cmd, text) {
+            return ActionResult::fail(format!("Clipboard copy failed: {err}"));
+        }
+
+        let mods: Vec<String> = if ctrl_shift_v {
+            vec!["ctrl".into(), "shift".into()]
+        } else {
+            vec!["ctrl".into()]
+        };
+        let paste_res = self.shortcut(&mods, "v");
+        if !paste_res.ok {
+            if let Some(prev) = previous {
+                let _ = self.runner.run_stdin_detached(copy_cmd, &prev);
+            }
+            return paste_res;
+        }
+
+        std::thread::sleep(std::time::Duration::from_millis(150));
+
+        if press_enter {
+            let _ = self.shortcut(&[], "ENTER");
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+
+        if let Some(prev) = previous {
+            let _ = self.runner.run_stdin_detached(copy_cmd, &prev);
+        }
+
+        ActionResult::ok("Text pasted")
     }
 
     fn switch_output(&mut self, device_id: &str) -> ActionResult {
@@ -564,12 +685,307 @@ impl<R: Runner> SystemActions for LinuxSystem<R> {
         monitor::set_input(&self.runner, &self.bus_cache, monitor_id, code)
     }
 
+    fn adjust_monitor_vcp(
+        &mut self,
+        monitor_id: Option<&str>,
+        all_monitors: bool,
+        feature: crate::platform::monitor::MonitorFeature,
+        mode: &crate::platform::monitor::MonitorVcpMode,
+    ) -> ActionResult {
+        monitor::adjust_vcp(
+            &self.runner,
+            &self.bus_cache,
+            monitor_id,
+            all_monitors,
+            feature,
+            mode,
+        )
+    }
+
     fn script(&mut self, script: &str) -> ActionResult {
         match self.runner.shell(script) {
             Ok(()) => ActionResult::ok("Bash script dispatched in background"),
             Err(error) => ActionResult::fail(format!("Action execution error: {error}")),
         }
     }
+}
+
+fn focus_tokens(basename: &str, app_name: &str, desktop: Option<&apps::Desktop>) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut push = |raw: &str| {
+        let t = raw.trim().to_ascii_lowercase();
+        if t.len() >= 2 && !tokens.contains(&t) {
+            tokens.push(t);
+        }
+    };
+    if let Some(desktop) = desktop {
+        if let Some(wm) = &desktop.wm_class {
+            push(wm);
+        }
+        // Extract binary name from Exec line, skipping wrapper commands like `env`/`flatpak`.
+        for part in desktop.exec.split_whitespace() {
+            if part.contains('=') || part.starts_with('-') {
+                continue;
+            }
+            let bin = std::path::Path::new(part)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(part);
+            if matches!(bin, "env" | "flatpak" | "snap" | "run" | "sh" | "bash") {
+                continue;
+            }
+            push(bin);
+            break;
+        }
+    }
+    let stem = basename.strip_suffix(".desktop").unwrap_or(basename);
+    let stem = stem.rsplit('.').next().unwrap_or(stem);
+    push(stem);
+    if !app_name.trim().is_empty() {
+        push(app_name);
+    }
+    tokens
+}
+
+fn cursor_pos_from_xdotool(stdout: &str) -> Option<(i32, i32)> {
+    let (mut x, mut y) = (None, None);
+    for line in stdout.lines() {
+        if let Some(v) = line.strip_prefix("X=") {
+            x = v.trim().parse().ok();
+        } else if let Some(v) = line.strip_prefix("Y=") {
+            y = v.trim().parse().ok();
+        }
+    }
+    Some((x?, y?))
+}
+
+fn pick_best_wmctrl_window(
+    stdout: &str,
+    tokens: &[String],
+    cursor: Option<(i32, i32)>,
+) -> Option<String> {
+    let mut candidates: Vec<(String, i32, i32, i32, i32)> = Vec::new();
+    for line in stdout.lines() {
+        // Format: <wid> <desktop> <x> <y> <w> <h> <wm_class> <host> <title...>
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 8 {
+            continue;
+        }
+        let wid = parts[0];
+        let x = parts[2].parse::<i32>().unwrap_or(0);
+        let y = parts[3].parse::<i32>().unwrap_or(0);
+        let w = parts[4].parse::<i32>().unwrap_or(0);
+        let h = parts[5].parse::<i32>().unwrap_or(0);
+        let wm_class = parts[6].to_ascii_lowercase();
+        let title = parts[8..].join(" ").to_ascii_lowercase();
+        let matched = tokens
+            .iter()
+            .any(|t| wm_class.contains(t.as_str()) || title.contains(t.as_str()));
+        if matched {
+            candidates.push((wid.to_string(), x, y, w, h));
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    if let Some((cx, cy)) = cursor {
+        // Prefer a window containing the cursor, else closest center to the cursor.
+        if let Some((wid, _, _, _, _)) = candidates
+            .iter()
+            .find(|(_, x, y, w, h)| cx >= *x && cx <= x + w && cy >= *y && cy <= y + h)
+        {
+            return Some(wid.clone());
+        }
+        return candidates
+            .into_iter()
+            .min_by_key(|(_, x, y, w, h)| {
+                let dx = i64::from(x + w / 2 - cx);
+                let dy = i64::from(y + h / 2 - cy);
+                dx * dx + dy * dy
+            })
+            .map(|(wid, _, _, _, _)| wid);
+    }
+    Some(candidates.remove(0).0)
+}
+
+impl<R: Runner> LinuxSystem<R> {
+    fn try_focus_window(&self, tokens: &[String]) -> bool {
+        // 1. wmctrl (X11 / XWayland): geometry-aware cursor preference.
+        if self.runner.has("wmctrl")
+            && let Ok(Output {
+                ok: true, stdout, ..
+            }) = self.runner.run(&["wmctrl", "-lxG"])
+        {
+            let cursor = if self.runner.has("xdotool") {
+                self.runner
+                    .run(&["xdotool", "getmouselocation", "--shell"])
+                    .ok()
+                    .filter(|o| o.ok)
+                    .and_then(|o| cursor_pos_from_xdotool(&o.stdout))
+            } else {
+                None
+            };
+            if let Some(wid) = pick_best_wmctrl_window(&stdout, tokens, cursor)
+                && self
+                    .runner
+                    .run(&["wmctrl", "-i", "-a", &wid])
+                    .is_ok_and(|o| o.ok)
+            {
+                return true;
+            }
+        }
+
+        // 2. xdotool (X11 fallback).
+        if self.runner.has("xdotool") {
+            for token in tokens {
+                if let Ok(Output {
+                    ok: true, stdout, ..
+                }) = self
+                    .runner
+                    .run(&["xdotool", "search", "--onlyvisible", "--class", token])
+                    && let Some(wid) = stdout.lines().map(str::trim).find(|l| !l.is_empty())
+                    && self
+                        .runner
+                        .run(&["xdotool", "windowactivate", wid])
+                        .is_ok_and(|o| o.ok)
+                {
+                    return true;
+                }
+            }
+        }
+
+        // 3. kdotool (KDE Plasma Wayland).
+        if self.runner.has("kdotool") {
+            for token in tokens {
+                if let Ok(Output {
+                    ok: true, stdout, ..
+                }) = self.runner.run(&["kdotool", "search", "--class", token])
+                    && let Some(wid) = stdout.lines().map(str::trim).find(|l| !l.is_empty())
+                    && self
+                        .runner
+                        .run(&["kdotool", "windowactivate", wid])
+                        .is_ok_and(|o| o.ok)
+                {
+                    return true;
+                }
+            }
+        }
+
+        // 4. Hyprland (hyprctl): prefers window on the cursor's monitor.
+        if self.runner.has("hyprctl")
+            && let Ok(Output {
+                ok: true, stdout, ..
+            }) = self.runner.run(&["hyprctl", "clients", "-j"])
+            && let Ok(clients) = serde_json::from_str::<Vec<serde_json::Value>>(&stdout)
+        {
+            let active_mon = self
+                .runner
+                .run(&["hyprctl", "activeworkspace", "-j"])
+                .ok()
+                .filter(|o| o.ok)
+                .and_then(|o| serde_json::from_str::<serde_json::Value>(&o.stdout).ok())
+                .and_then(|v| v.get("monitorID").and_then(serde_json::Value::as_i64));
+            let mut matched: Vec<(bool, String)> = Vec::new();
+            for client in &clients {
+                let class = client
+                    .get("class")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let title = client
+                    .get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let addr = client
+                    .get("address")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                if addr.is_empty() {
+                    continue;
+                }
+                if tokens
+                    .iter()
+                    .any(|t| class.contains(t.as_str()) || title.contains(t.as_str()))
+                {
+                    let mon_id = client.get("monitor").and_then(serde_json::Value::as_i64);
+                    matched.push((
+                        active_mon.is_some() && mon_id == active_mon,
+                        addr.to_string(),
+                    ));
+                }
+            }
+            if let Some((_, addr)) = matched
+                .iter()
+                .find(|(same_mon, _)| *same_mon)
+                .or_else(|| matched.first())
+            {
+                let arg = format!("address:{addr}");
+                if self
+                    .runner
+                    .run(&["hyprctl", "dispatch", "focuswindow", &arg])
+                    .is_ok_and(|o| o.ok)
+                {
+                    return true;
+                }
+            }
+        }
+
+        // 5. Sway (swaymsg).
+        if self.runner.has("swaymsg")
+            && let Ok(Output {
+                ok: true, stdout, ..
+            }) = self.runner.run(&["swaymsg", "-t", "get_tree"])
+            && let Ok(tree) = serde_json::from_str::<serde_json::Value>(&stdout)
+            && let Some(con_id) = find_sway_con_id(&tree, tokens)
+        {
+            let criteria = format!("[con_id={con_id}] focus");
+            if self.runner.run(&["swaymsg", &criteria]).is_ok_and(|o| o.ok) {
+                return true;
+            }
+        }
+
+        false
+    }
+}
+
+fn find_sway_con_id(node: &serde_json::Value, tokens: &[String]) -> Option<i64> {
+    let app_id = node
+        .get("app_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let wm_class = node
+        .get("window_properties")
+        .and_then(|wp| wp.get("class"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let name = node
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if let Some(id) = node.get("id").and_then(serde_json::Value::as_i64)
+        && (!app_id.is_empty() || !wm_class.is_empty())
+        && tokens.iter().any(|t| {
+            app_id.contains(t.as_str())
+                || wm_class.contains(t.as_str())
+                || name.contains(t.as_str())
+        })
+    {
+        return Some(id);
+    }
+    for key in ["nodes", "floating_nodes"] {
+        if let Some(children) = node.get(key).and_then(serde_json::Value::as_array) {
+            for child in children {
+                if let Some(found) = find_sway_con_id(child, tokens) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

@@ -55,6 +55,7 @@ mod tests {
             system: &mut UnsupportedPlatform,
             pad: &mut pad,
             home_assistant: &mut HomeAssistantNotReady,
+            http: &crate::ha::http::NoHttp,
             sleep: &|_| {},
         }
         .execute(&action);

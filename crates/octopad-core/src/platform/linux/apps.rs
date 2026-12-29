@@ -29,12 +29,15 @@ pub struct Desktop {
     pub name: String,
     /// `Exec` without the `%f`-style placeholders.
     pub exec: String,
+    /// Optional `StartupWMClass` used for window matching when focusing.
+    pub wm_class: Option<String>,
 }
 
 /// Parse a `.desktop` file; `None` for anything that is not a visible app.
 pub fn parse(text: &str) -> Option<Desktop> {
     let mut in_entry = false;
-    let (mut kind, mut no_display, mut name, mut exec) = (None, false, None, None);
+    let (mut kind, mut no_display, mut name, mut exec, mut wm_class) =
+        (None, false, None, None, None);
     for line in text.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -58,6 +61,9 @@ pub fn parse(text: &str) -> Option<Desktop> {
             "NoDisplay" => no_display = value.eq_ignore_ascii_case("true"),
             "Name" if name.is_none() => name = Some(value.to_string()),
             "Exec" if exec.is_none() => exec = Some(value.to_string()),
+            "StartupWMClass" if wm_class.is_none() && !value.is_empty() => {
+                wm_class = Some(value.to_string());
+            }
             _ => {}
         }
     }
@@ -74,7 +80,11 @@ pub fn parse(text: &str) -> Option<Desktop> {
     ] {
         clean = clean.replace(field, "").trim().to_string();
     }
-    Some(Desktop { name, exec: clean })
+    Some(Desktop {
+        name,
+        exec: clean,
+        wm_class,
+    })
 }
 
 /// Every visible application under `dirs`, sorted by name; a file name seen in
@@ -136,6 +146,11 @@ mod tests {
         let app = parse(GOOD).unwrap();
         assert_eq!(app.name, "Files");
         assert_eq!(app.exec, "nautilus --new-window");
+        assert_eq!(app.wm_class, None);
+
+        let with_class =
+            "[Desktop Entry]\nType=Application\nName=Code\nExec=code %F\nStartupWMClass=Code\n";
+        assert_eq!(parse(with_class).unwrap().wm_class.as_deref(), Some("Code"));
     }
 
     #[test]

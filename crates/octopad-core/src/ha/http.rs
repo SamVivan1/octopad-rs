@@ -6,15 +6,42 @@ use std::time::Duration;
 pub enum Method {
     Get,
     Post,
+    Put,
+    Patch,
+    Delete,
 }
 
-/// One request. `bearer` is sent as `Authorization: Bearer ...`; it is never
-/// printed (see the `Debug` impl).
+impl Method {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+        }
+    }
+
+    pub fn parse(text: &str) -> Self {
+        match text.trim().to_ascii_uppercase().as_str() {
+            "GET" => Self::Get,
+            "PUT" => Self::Put,
+            "PATCH" => Self::Patch,
+            "DELETE" => Self::Delete,
+            _ => Self::Post,
+        }
+    }
+}
+
+/// One request. `bearer` is sent as `Authorization: Bearer ...`; it and all
+/// custom header values and URL query strings are never printed (see `Debug`).
 pub struct Request<'a> {
     pub method: Method,
     pub url: &'a str,
     pub bearer: Option<&'a str>,
-    /// A JSON body; sent with `Content-Type: application/json`.
+    pub headers: &'a [(String, String)],
+    /// Request body; `Content-Type: application/json` is added when no custom
+    /// Content-Type header is supplied and a body is sent (or method is POST).
     pub body: Option<Vec<u8>>,
     /// Limit for the whole call, connect included.
     pub timeout: Duration,
@@ -25,10 +52,13 @@ pub struct Request<'a> {
 
 impl std::fmt::Debug for Request<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let header_names: Vec<&str> = self.headers.iter().map(|(k, _)| k.as_str()).collect();
+        let redacted_url = crate::actions::url::redact_url_query(self.url);
         f.debug_struct("Request")
             .field("method", &self.method)
-            .field("url", &self.url)
+            .field("url", &redacted_url)
             .field("bearer", &self.bearer.map(|_| "<redacted>"))
+            .field("headers", &header_names)
             .field("body_len", &self.body.as_ref().map(Vec::len))
             .field("timeout", &self.timeout)
             .finish()
@@ -72,12 +102,33 @@ pub trait Http: Send + Sync {
     ) -> Result<u16, HttpError>;
 }
 
+/// Fallback HTTP client for tests that do not inject a fake server.
+pub struct NoHttp;
+
+impl Http for NoHttp {
+    fn send(&self, _: Request<'_>) -> Result<Response, HttpError> {
+        Err(HttpError::Other("HTTP client unavailable".into()))
+    }
+
+    fn download(
+        &self,
+        _: Request<'_>,
+        _: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<u16, HttpError> {
+        Err(HttpError::Other("HTTP client unavailable".into()))
+    }
+}
+
 /// The real thing.
 pub struct UreqHttp;
 
 impl Http for UreqHttp {
     fn send(&self, request: Request<'_>) -> Result<Response, HttpError> {
         let agent = agent_for(&request);
+        let has_content_type = request
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
         let result = match request.method {
             Method::Get => {
                 let mut call = agent.get(request.url);
@@ -87,14 +138,69 @@ impl Http for UreqHttp {
                 if let Some(token) = request.bearer {
                     call = call.header("Authorization", format!("Bearer {token}"));
                 }
+                for (name, value) in request.headers {
+                    call = call.header(name.as_str(), value.as_str());
+                }
+                call.call()
+            }
+            Method::Delete => {
+                let mut call = agent.delete(request.url);
+                if let Some(agent_name) = request.user_agent {
+                    call = call.header("User-Agent", agent_name);
+                }
+                if let Some(token) = request.bearer {
+                    call = call.header("Authorization", format!("Bearer {token}"));
+                }
+                for (name, value) in request.headers {
+                    call = call.header(name.as_str(), value.as_str());
+                }
                 call.call()
             }
             Method::Post => {
-                let mut call = agent
-                    .post(request.url)
-                    .header("Content-Type", "application/json");
+                let mut call = agent.post(request.url);
+                if let Some(agent_name) = request.user_agent {
+                    call = call.header("User-Agent", agent_name);
+                }
+                if !has_content_type {
+                    call = call.header("Content-Type", "application/json");
+                }
                 if let Some(token) = request.bearer {
                     call = call.header("Authorization", format!("Bearer {token}"));
+                }
+                for (name, value) in request.headers {
+                    call = call.header(name.as_str(), value.as_str());
+                }
+                call.send(request.body.unwrap_or_default())
+            }
+            Method::Put => {
+                let mut call = agent.put(request.url);
+                if let Some(agent_name) = request.user_agent {
+                    call = call.header("User-Agent", agent_name);
+                }
+                if !has_content_type && request.body.is_some() {
+                    call = call.header("Content-Type", "application/json");
+                }
+                if let Some(token) = request.bearer {
+                    call = call.header("Authorization", format!("Bearer {token}"));
+                }
+                for (name, value) in request.headers {
+                    call = call.header(name.as_str(), value.as_str());
+                }
+                call.send(request.body.unwrap_or_default())
+            }
+            Method::Patch => {
+                let mut call = agent.patch(request.url);
+                if let Some(agent_name) = request.user_agent {
+                    call = call.header("User-Agent", agent_name);
+                }
+                if !has_content_type && request.body.is_some() {
+                    call = call.header("Content-Type", "application/json");
+                }
+                if let Some(token) = request.bearer {
+                    call = call.header("Authorization", format!("Bearer {token}"));
+                }
+                for (name, value) in request.headers {
+                    call = call.header(name.as_str(), value.as_str());
                 }
                 call.send(request.body.unwrap_or_default())
             }
@@ -165,12 +271,13 @@ pub mod fake {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
-    /// What the fake saw, without the token.
+    /// What the fake saw, without the bearer token.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Seen {
         pub method: Method,
         pub url: String,
         pub had_bearer: bool,
+        pub headers: Vec<(String, String)>,
         pub body: Option<String>,
         pub timeout: Duration,
         pub https_only: bool,
@@ -247,6 +354,7 @@ pub mod fake {
                 method: request.method,
                 url: request.url.to_string(),
                 had_bearer: request.bearer.is_some(),
+                headers: request.headers.to_vec(),
                 body: request
                     .body
                     .as_ref()
@@ -272,5 +380,145 @@ pub mod fake {
                 .pop_front()
                 .unwrap_or(Err(HttpError::Other("no scripted reply".into())))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn read_http_request(
+        stream: &mut std::net::TcpStream,
+    ) -> (String, Vec<(String, String)>, String) {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let header_end = loop {
+            let n = stream.read(&mut chunk).unwrap();
+            assert!(n > 0, "unexpected EOF reading headers");
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+        };
+        let header_text = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+        let mut lines = header_text.lines();
+        let request_line = lines.next().unwrap_or_default().to_string();
+        let mut headers = Vec::new();
+        let mut content_len = 0usize;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim().to_ascii_lowercase();
+                let val = v.trim().to_string();
+                if key == "content-length" {
+                    content_len = val.parse().unwrap_or(0);
+                }
+                headers.push((key, val));
+            }
+        }
+        let body_start = header_end + 4;
+        while buf.len() < body_start + content_len {
+            let n = stream.read(&mut chunk).unwrap();
+            assert!(n > 0, "unexpected EOF reading body");
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        let body = String::from_utf8_lossy(&buf[body_start..body_start + content_len]).into_owned();
+        (request_line, headers, body)
+    }
+
+    #[test]
+    fn ureq_http_sends_all_methods_custom_headers_and_bodies_over_loopback() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..5 {
+                let (mut stream, _) = listener.accept().unwrap();
+                seen.push(read_http_request(&mut stream));
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+            seen
+        });
+
+        let http = UreqHttp;
+        let base = format!("http://{addr}/hook");
+        let custom = vec![
+            ("X-API-Key".to_string(), "topsecret".to_string()),
+            ("X-Custom".to_string(), "octo".to_string()),
+        ];
+
+        for (method, body) in [
+            (Method::Get, None),
+            (Method::Post, Some(br#"{"a":1}"#.to_vec())),
+            (Method::Put, Some(br#"{"on":true}"#.to_vec())),
+            (Method::Patch, Some(br#"{"b":2}"#.to_vec())),
+            (Method::Delete, None),
+        ] {
+            let res = http
+                .send(Request {
+                    method,
+                    url: &base,
+                    bearer: None,
+                    headers: &custom,
+                    body,
+                    timeout: Duration::from_secs(3),
+                    https_only: false,
+                    user_agent: Some("OctoPad-Test"),
+                })
+                .unwrap();
+            assert_eq!(res.status, 200);
+            assert_eq!(res.body, b"ok");
+        }
+
+        let seen = server.join().unwrap();
+        let methods: Vec<&str> = seen
+            .iter()
+            .map(|(line, _, _)| line.split_whitespace().next().unwrap())
+            .collect();
+        assert_eq!(methods, ["GET", "POST", "PUT", "PATCH", "DELETE"]);
+        for (_, headers, _) in &seen {
+            assert!(headers.contains(&("x-api-key".into(), "topsecret".into())));
+            assert!(headers.contains(&("x-custom".into(), "octo".into())));
+        }
+        assert_eq!(seen[1].2, r#"{"a":1}"#);
+        assert_eq!(seen[2].2, r#"{"on":true}"#);
+        assert_eq!(seen[3].2, r#"{"b":2}"#);
+        assert!(
+            seen[1]
+                .1
+                .contains(&("content-type".into(), "application/json".into()))
+        );
+        assert!(
+            seen[2]
+                .1
+                .contains(&("content-type".into(), "application/json".into()))
+        );
+        assert!(
+            seen[3]
+                .1
+                .contains(&("content-type".into(), "application/json".into()))
+        );
+
+        // Verify Debug redacts custom header values and query strings.
+        let dbg = format!(
+            "{:?}",
+            Request {
+                method: Method::Post,
+                url: "https://example.com/hook?token=supersecret",
+                bearer: Some("bearertok"),
+                headers: &custom,
+                body: None,
+                timeout: Duration::from_secs(3),
+                https_only: true,
+                user_agent: None,
+            }
+        );
+        assert!(!dbg.contains("topsecret"), "header value leaked: {dbg}");
+        assert!(!dbg.contains("supersecret"), "query string leaked: {dbg}");
+        assert!(!dbg.contains("bearertok"), "bearer token leaked: {dbg}");
+        assert!(dbg.contains("X-API-Key"), "header name missing: {dbg}");
     }
 }
