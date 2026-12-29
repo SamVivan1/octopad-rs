@@ -1084,7 +1084,7 @@ impl OctoPadApp {
                     .filter(|(_, a)| !a.is_none())
                     .map(|(i, _)| i)
                     .collect();
-                (real.len() == 1).then_some(real[0])
+                (real.len() == 1).then(|| real[0])
             })
             .map(|index| (self.trigger_tab, index));
     }
