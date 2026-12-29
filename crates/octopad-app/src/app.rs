@@ -195,7 +195,6 @@ pub struct OctoPadApp {
     pub(crate) page: Page,
     pub(crate) settings_tab: SettingsTab,
     pub(crate) integrations_tab: IntegrationsTab,
-    pub(crate) show_features: bool,
     pub(crate) sidebar_collapsed: bool,
     pub(crate) console: Vec<(Direction, String)>,
     pub(crate) message: Option<(Level, String)>,
@@ -377,7 +376,6 @@ impl OctoPadApp {
             page: Page::Buttons,
             settings_tab: SettingsTab::General,
             integrations_tab: IntegrationsTab::Monitor,
-            show_features: true,
             sidebar_collapsed: false,
             console: Vec::new(),
             message: None,
@@ -1377,20 +1375,21 @@ impl OctoPadApp {
         &self,
         id: &'static str,
         colour: u32,
-        label: &str,
-        tip: &'static str,
+        label: String,
+        tip: impl Into<SharedString>,
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> impl IntoElement {
         let p = self.palette(cx);
         let tint: Hsla = rgb(colour).into();
+        let tip: SharedString = tip.into();
         h_flex()
             .id(id)
             .occlude()
             .cursor_pointer()
-            .gap_1()
+            .gap_1p5()
             .items_center()
-            .px_2()
+            .px_2p5()
             .py_1()
             .rounded_full()
             .border_1()
@@ -1404,13 +1403,13 @@ impl OctoPadApp {
                 rgb(colour)
             })
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .on_click(cx.listener(move |app, _, _, cx| {
                 on_click(app, cx);
             }))
             .child(div().size(px(6.)).rounded_full().bg(tint))
-            .child(label.to_string())
+            .child(label)
     }
 
     fn pills(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1419,15 +1418,55 @@ impl OctoPadApp {
         let usb = snapshot.serial.connected;
         let ble = snapshot.ble.connected;
         let policy = snapshot.links.policy;
+        let host_tag = snapshot
+            .device
+            .active_host
+            .map(|h| format!(" · H{h}"))
+            .unwrap_or_default();
+        let pad_label = if usb && ble {
+            format!("USB + BT{host_tag}")
+        } else if usb {
+            format!("USB{host_tag}")
+        } else if ble {
+            format!("Bluetooth{host_tag}")
+        } else {
+            "Pad Offline".to_string()
+        };
+        let pad_tip = format!(
+            "USB: {} · Bluetooth: {} · Input: {}{}\nClick for Pad settings",
+            if usb { "Connected" } else { "Off" },
+            if ble { "Connected" } else { "Off" },
+            title_case(policy.as_str()),
+            snapshot
+                .device
+                .active_host
+                .map(|h| format!(" · Host {h}"))
+                .unwrap_or_default()
+        );
+        let (health, ha_full) = crate::tray::ha_label(&snapshot.ha);
+        let (ha_colour, ha_short) = match health {
+            crate::tray::HaHealth::Connected => (p.ok, "HA"),
+            crate::tray::HaHealth::Checking => (p.warn, "HA…"),
+            crate::tray::HaHealth::Disconnected => (p.err, "HA Off"),
+            crate::tray::HaHealth::NotConfigured => (p.muted, "HA"),
+        };
+        let ha_tip = format!(
+            "{ha_full}{}\nClick for Home Assistant settings",
+            if snapshot.ha.connected {
+                format!(" ({} entities)", snapshot.ha.entity_count)
+            } else {
+                String::new()
+            }
+        );
 
         h_flex()
             .gap_2()
             .items_center()
             .child(self.clickable_pill(
-                "pill-usb",
-                if usb { p.ok } else { p.muted },
-                &format!("USB {}", if usb { "Connected" } else { "Off" }),
-                "Open Pad connection settings",
+                "pill-pad",
+                if usb || ble { p.ok } else { p.muted },
+                pad_label,
+                pad_tip,
                 cx,
                 |app, cx| {
                     app.settings_tab = SettingsTab::Pad;
@@ -1435,63 +1474,14 @@ impl OctoPadApp {
                 },
             ))
             .child(self.clickable_pill(
-                "pill-bt",
-                if ble { p.ok } else { p.muted },
-                &format!("BT {}", if ble { "Connected" } else { "Off" }),
-                "Open Bluetooth & connection settings",
+                "pill-ha",
+                ha_colour,
+                ha_short.to_string(),
+                ha_tip,
                 cx,
                 |app, cx| {
-                    app.settings_tab = SettingsTab::Pad;
-                    app.go(Page::Settings, cx);
-                },
-            ))
-            .child({
-                let (health, text) = crate::tray::ha_label(&snapshot.ha);
-                let colour = match health {
-                    crate::tray::HaHealth::Connected => p.ok,
-                    crate::tray::HaHealth::Checking => p.warn,
-                    crate::tray::HaHealth::Disconnected => p.err,
-                    crate::tray::HaHealth::NotConfigured => p.muted,
-                };
-                self.clickable_pill(
-                    "pill-ha",
-                    colour,
-                    text,
-                    "Open Home Assistant integration",
-                    cx,
-                    |app, cx| {
-                        app.integrations_tab = IntegrationsTab::HomeAssistant;
-                        app.go(Page::Integrations, cx);
-                    },
-                )
-            })
-            .when(snapshot.device.active_host.is_some(), |row| {
-                let host = snapshot.device.active_host.unwrap_or(0);
-                row.child(self.clickable_pill(
-                    "pill-host",
-                    p.accent,
-                    &format!("Host {host}"),
-                    "Open Host keymap settings",
-                    cx,
-                    |app, cx| {
-                        app.settings_tab = SettingsTab::Pad;
-                        app.go(Page::Settings, cx);
-                    },
-                ))
-            })
-            .child(self.clickable_pill(
-                "pill-link",
-                if policy == octopad_core::InputLinkPolicy::Auto {
-                    p.muted
-                } else {
-                    p.accent
-                },
-                &format!("Input: {}", title_case(policy.as_str())),
-                "Choose Auto, Wired, or Bluetooth input",
-                cx,
-                |app, cx| {
-                    app.settings_tab = SettingsTab::Pad;
-                    app.go(Page::Settings, cx);
+                    app.integrations_tab = IntegrationsTab::HomeAssistant;
+                    app.go(Page::Integrations, cx);
                 },
             ))
     }

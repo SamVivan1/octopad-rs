@@ -9,7 +9,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex, window_corner_radii,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex,
+    v_flex, window_corner_radii,
 };
 use gpui_kit::*;
 use octopad_core::{
@@ -165,11 +166,7 @@ impl OctoPadApp {
                         .overflow_y_scrollbar()
                         .child(self.mode_switch(cx))
                         .child(self.key_grid(cx))
-                        .child(self.trigger_legend_bar(cx))
-                        .when(!self.snapshot.welcome_dismissed, |this| {
-                            this.child(self.welcome_card(cx))
-                        })
-                        .child(self.feature_discovery_section(cx)),
+                        .child(self.trigger_legend_bar(cx)),
                 ),
             )
             .child(self.inspector(window, cx))
@@ -284,9 +281,9 @@ impl OctoPadApp {
             .w_full()
             .max_w(px(820.))
             .rounded(px(26.))
-            .bg(rgb(0x0b0b0f))
+            .bg(if p.dark { rgb(0x0c0e13) } else { rgb(0x14161d) })
             .border_2()
-            .border_color(rgb(0x1f2027))
+            .border_color(if p.dark { rgb(0x1e222d) } else { rgb(0x262a36) })
             .shadow(p.raised(10.))
             .child(
                 // The status bar on the pad's top edge.
@@ -339,42 +336,101 @@ impl OctoPadApp {
             .cloned()
             .unwrap_or_default();
         let triggers = [Trigger::Single, Trigger::Double, Trigger::Hold];
+        let is_reserved = index == octopad_core::config::RESERVED_BUTTON;
 
         // B1 is the pad's own key: its stored label and action are not what it
         // does, so name it as the inspector does.
-        let (label, summary, key_icon, ha_status) =
-            if index == octopad_core::config::RESERVED_BUTTON {
-                (
-                    "Pad control".to_string(),
-                    "Layer and host".to_string(),
-                    Some(AssetIcon::Layers),
-                    None,
-                )
-            } else {
-                let first = button.first_action();
-                let icon = first
-                    .as_ref()
-                    .filter(|a| !a.is_none())
-                    .map(|a| crate::kinds::kind_icon(&a.kind));
-                (
-                    button.label.clone(),
-                    action_summary(&first.unwrap_or_else(Action::none)),
-                    icon,
-                    self.ha_status(&button),
-                )
-            };
+        let (label, summary, key_icon, cat_colour, is_empty, ha_status) = if is_reserved {
+            (
+                "Pad control".to_string(),
+                "Layer and host".to_string(),
+                Some(AssetIcon::Layers),
+                crate::kinds::kind_colour("mode_toggle", p.dark),
+                false,
+                None,
+            )
+        } else {
+            let first = button.first_action().filter(|a| !a.is_none());
+            let icon = first.as_ref().map(|a| crate::kinds::kind_icon(&a.kind));
+            let cat = first
+                .as_ref()
+                .map(|a| crate::kinds::kind_colour(&a.kind, p.dark))
+                .unwrap_or_else(|| crate::kinds::kind_colour("none", p.dark));
+            let empty = first.is_none();
+            (
+                button.label.clone(),
+                action_summary(&first.unwrap_or_else(Action::none)),
+                icon,
+                cat,
+                empty,
+                self.ha_status(&button),
+            )
+        };
         let tip = match &ha_status {
             Some((status, _)) => format!("{label}\n{summary}\n{status}"),
             None => format!("{label}\n{summary}"),
         };
-        let movable = index != octopad_core::config::RESERVED_BUTTON;
+        let movable = !is_reserved;
         let dragged = DraggedKey {
             index: index as u8,
             label: label.clone().into(),
         };
         let entity = cx.entity();
-        let edge = |lift: f32| BoxShadow {
-            color: rgb(0x8c8c99).into(),
+
+        let (cap_top, cap_bot, cap_border, edge_col, label_col, badge_bg, badge_fg, badge_border) =
+            if p.dark {
+                if is_empty {
+                    (
+                        rgb(0x1a1e28),
+                        rgb(0x151821),
+                        rgb(0x262c3a),
+                        rgb(0x0d0f14),
+                        rgb(0x6e778a),
+                        rgb(0x13161e),
+                        rgb(0x6e778a),
+                        rgb(0x262c3a),
+                    )
+                } else {
+                    (
+                        rgb(0x272c3a),
+                        rgb(0x1c202b),
+                        rgb(0x353c4f),
+                        rgb(0x101219),
+                        rgb(0xf0f2f7),
+                        rgb(0x13161e),
+                        rgb(0x94a3b8),
+                        rgb(0x2b3142),
+                    )
+                }
+            } else if is_empty {
+                (
+                    rgb(0xf0f2f7),
+                    rgb(0xe1e5ee),
+                    rgb(0xe3e7f0),
+                    rgb(0xa3aab8),
+                    rgb(0x7c8599),
+                    rgb(0xe6eaf2),
+                    rgb(0x7c8599),
+                    rgb(0xd4dae6),
+                )
+            } else {
+                (
+                    rgb(0xffffff),
+                    rgb(0xeceff5),
+                    rgb(0xffffff),
+                    rgb(0x9aa1b2),
+                    rgb(0x161922),
+                    rgb(0xe6eaf2),
+                    rgb(0x4b5568),
+                    rgb(0xd4dae6),
+                )
+            };
+        let unbound_dot = if p.dark { 0x3a4152 } else { 0xc6cbd6 };
+        let dot_hover = if p.dark { rgb(0x353c4f) } else { rgb(0xd8dde8) };
+        let cat_hsla: Hsla = rgb(cat_colour).into();
+
+        let edge = move |lift: f32| BoxShadow {
+            color: edge_col.into(),
             offset: point(px(0.), px(lift)),
             blur_radius: px(0.),
             spread_radius: px(0.),
@@ -383,7 +439,7 @@ impl OctoPadApp {
         let mut resting = vec![
             edge(5.),
             BoxShadow {
-                color: hsla(0., 0., 0., 0.55),
+                color: hsla(0., 0., 0., 0.50),
                 offset: point(px(0.), px(10.)),
                 blur_radius: px(14.),
                 spread_radius: px(0.),
@@ -396,21 +452,20 @@ impl OctoPadApp {
                 color: accent,
                 offset: point(px(0.), px(0.)),
                 blur_radius: px(0.),
-                spread_radius: px(3.),
+                spread_radius: px(2.5),
                 inset: false,
             });
             resting.push(BoxShadow {
-                color: Hsla { a: 0.5, ..accent },
+                color: Hsla { a: 0.42, ..accent },
                 offset: point(px(0.), px(0.)),
-                blur_radius: px(26.),
-                spread_radius: px(2.),
+                blur_radius: px(22.),
+                spread_radius: px(1.),
                 inset: false,
             });
         }
 
-        let has_ha_status = ha_status.is_some();
-        let status_row = ha_status.map(|(status, tone)| {
-            let dot_color = if !self.snapshot.ha.connected {
+        let ha_dot = ha_status.map(|(_, tone)| {
+            if !self.snapshot.ha.connected {
                 rgb(0x9a9ba6)
             } else {
                 match tone {
@@ -418,44 +473,58 @@ impl OctoPadApp {
                     octopad_core::ha::entities::HaTone::Inactive => rgb(0x9a9ba6),
                     octopad_core::ha::entities::HaTone::Unavailable => p.color(p.err),
                 }
-            };
-            h_flex()
-                .mt_auto()
-                .gap_1p5()
-                .items_center()
-                .child(
-                    div()
-                        .size(px(8.))
-                        .rounded_full()
-                        .bg(dot_color)
-                        .flex_shrink_0(),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(0x555a68))
-                        .line_clamp(1)
-                        .child(status),
-                )
+            }
         });
 
-        let mut card = v_flex()
+        let center_icon = if let Some(icon) = key_icon {
+            div()
+                .size(px(40.))
+                .rounded_xl()
+                .bg(Hsla {
+                    a: if p.dark { 0.18 } else { 0.12 },
+                    ..cat_hsla
+                })
+                .border_1()
+                .border_color(Hsla {
+                    a: if p.dark { 0.30 } else { 0.20 },
+                    ..cat_hsla
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(icon).size(px(21.)).text_color(rgb(cat_colour)))
+        } else {
+            div()
+                .size(px(36.))
+                .rounded_xl()
+                .bg(if p.dark { rgb(0x202532) } else { rgb(0xe5e9f2) })
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::new(AssetIcon::Plus)
+                        .size(px(17.))
+                        .text_color(if p.dark { rgb(0x5c6578) } else { rgb(0x8b95a8) }),
+                )
+        };
+
+        v_flex()
             .id(("key", index))
             .relative()
             .flex_1()
             .min_w(px(84.))
-            .h(px(118.))
+            .h(px(124.))
             .overflow_hidden()
             .p_2p5()
             .gap_1()
             .rounded_xl()
             .bg(linear_gradient(
                 180.,
-                linear_color_stop(rgb(0xfbfbfd), 0.),
-                linear_color_stop(rgb(0xd9d9e1), 1.),
+                linear_color_stop(cap_top, 0.),
+                linear_color_stop(cap_bot, 1.),
             ))
             .border_1()
-            .border_color(rgb(0xffffff))
+            .border_color(cap_border)
             .shadow(resting)
             // The pad's own key went down: the cap sinks and glows briefly.
             .when(lit, |this| {
@@ -515,28 +584,20 @@ impl OctoPadApp {
                     .justify_between()
                     .items_center()
                     .child(
-                        h_flex()
-                            .gap_1p5()
+                        div()
+                            .h(px(22.))
+                            .px_1p5()
+                            .rounded_md()
+                            .bg(badge_bg)
+                            .border_1()
+                            .border_color(badge_border)
+                            .text_color(badge_fg)
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .flex()
                             .items_center()
-                            .child(
-                                div()
-                                    .w(px(24.))
-                                    .h(px(24.))
-                                    .rounded_full()
-                                    .bg(rgb(0x2a2b33))
-                                    .text_color(rgb(0xffffff))
-                                    .text_xs()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(format!("B{}", index + 1)),
-                            )
-                            .children(key_icon.map(|icon| {
-                                Icon::new(icon)
-                                    .size(px(13.))
-                                    .text_color(rgb(0x4a4f5e))
-                                    .flex_shrink_0()
-                            })),
+                            .justify_center()
+                            .child(format!("B{}", index + 1)),
                     )
                     .child(h_flex().children(triggers.iter().map(|trigger| {
                         let bound = button
@@ -544,10 +605,10 @@ impl OctoPadApp {
                             .iter()
                             .any(|action| !action.is_none());
                         let trigger = *trigger;
-                        let dot = div().size(px(8.)).rounded_full().bg(p.color(if bound {
+                        let dot = div().size(px(7.)).rounded_full().bg(p.color(if bound {
                             action_colour(&p, trigger)
                         } else {
-                            0xbcbdc7
+                            unbound_dot
                         }));
                         let tip = format!(
                             "{}: {}",
@@ -557,10 +618,10 @@ impl OctoPadApp {
                         // The dot is small; what takes the click is not.
                         div()
                             .id(("dot", index * 3 + trigger.index()))
-                            .p(px(4.))
+                            .p(px(3.5))
                             .rounded_full()
                             .when(movable, |this| {
-                                this.hover(|style| style.bg(rgb(0xc9c9d4)))
+                                this.hover(move |style| style.bg(dot_hover))
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(tip.clone()).build(window, cx)
                                     })
@@ -576,30 +637,39 @@ impl OctoPadApp {
             )
             .child(
                 div()
+                    .flex_1()
                     .w_full()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(0x1f2027))
-                    .child(label),
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(center_icon),
             )
             .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(0x555a68))
-                    .line_clamp(if has_ha_status { 1 } else { 2 })
-                    .child(summary.clone()),
+                h_flex()
+                    .w_full()
+                    .gap_1()
+                    .items_center()
+                    .justify_center()
+                    .children(
+                        ha_dot.map(|col| div().size(px(7.)).rounded_full().bg(col).flex_shrink_0()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(label_col)
+                            .text_center()
+                            .child(label),
+                    ),
             )
             .context_menu(move |menu, _, cx| {
                 if !movable {
                     return menu.label("B1 belongs to the pad");
                 }
                 Self::key_menu(menu, &entity, index as u8, cx)
-            });
-        if let Some(row) = status_row {
-            card = card.child(row);
-        }
-        card
+            })
     }
 
     /// Right click on a key: copy it, paste over it, empty it.
@@ -631,7 +701,8 @@ impl OctoPadApp {
         }))
     }
 
-    /// Compact trigger-dot legend and gesture tips directly beneath the pad.
+    /// Quiet utility bar directly beneath the pad: trigger legend on the left,
+    /// compact quick actions on the right.
     fn trigger_legend_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
         let legend_dot = |colour: u32, text: &'static str| {
@@ -640,6 +711,19 @@ impl OctoPadApp {
                 .items_center()
                 .child(div().size(px(7.)).rounded_full().bg(p.color(colour)))
                 .child(div().text_xs().text_color(p.muted()).child(text))
+        };
+        let guide_btn = Button::new("bar-guide")
+            .xsmall()
+            .icon(AssetIcon::CircleQuestionMark)
+            .label("Guide")
+            .tooltip("Quick 30-second guide & tips")
+            .on_click(cx.listener(|app, _, window, cx| {
+                app.open_guide_dialog(window, cx);
+            }));
+        let guide_btn = if !self.snapshot.welcome_dismissed {
+            guide_btn.outline()
+        } else {
+            guide_btn.ghost()
         };
         h_flex()
             .w_full()
@@ -651,255 +735,138 @@ impl OctoPadApp {
             .child(legend_dot(p.trigger_double, "Double"))
             .child(legend_dot(p.trigger_hold, "Hold"))
             .child(div().flex_1())
-            .child(muted_text(
-                &p,
-                "Drag to swap · Right-click menu · Ctrl+/ Cheat Sheet",
-            ))
-    }
-
-    /// Dismissible first-run onboarding card shown until the user closes it.
-    fn welcome_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette(cx);
-        let step = |num: &'static str, title: &'static str, body: &'static str| {
-            v_flex()
-                .flex_1()
-                .min_w(px(160.))
-                .gap_1()
-                .child(
-                    h_flex()
-                        .gap_1p5()
-                        .items_center()
-                        .child(
-                            div()
-                                .size(px(18.))
-                                .rounded_full()
-                                .bg(p.accent())
-                                .text_color(rgb(0xffffff))
-                                .text_xs()
-                                .font_weight(FontWeight::BOLD)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(num),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text())
-                                .child(title),
-                        ),
-                )
-                .child(muted_text(&p, body))
-        };
-        card(&p)
-            .w_full()
-            .max_w(px(820.))
             .child(
                 h_flex()
+                    .gap_1p5()
                     .items_center()
-                    .gap_2()
-                    .child(Icon::new(AssetIcon::Sparkles).text_color(p.accent()))
                     .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text())
-                            .child("Get started in 30 seconds"),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("welcome-dismiss")
+                        Button::new("bar-recipes")
                             .ghost()
                             .xsmall()
-                            .icon(IconName::Close)
-                            .tooltip("Dismiss guide (bring it back in Settings > General)")
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.send(Command::SetWelcomeDismissed { dismissed: true });
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_3()
-                    .flex_wrap()
-                    .items_start()
-                    .child(step(
-                        "1",
-                        "Connect or edit offline",
-                        "Plug in USB, pair Bluetooth, or set up buttons now.",
-                    ))
-                    .child(step(
-                        "2",
-                        "Pick a recipe or edit B2–B8",
-                        "Each key holds Single, Double, and Hold actions across 2 layers.",
-                    ))
-                    .child(step(
-                        "3",
-                        "Press Ctrl+/ anytime",
-                        "Pop up a floating 2×4 Cheat Sheet whenever you forget a key.",
-                    )),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        Button::new("welcome-recipes")
-                            .small()
-                            .primary()
-                            .label("Browse Presets & Ideas")
+                            .icon(AssetIcon::Sparkles)
+                            .label("Recipes")
+                            .tooltip("1-click recipes & full presets")
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.go(Page::Profiles, cx);
                             })),
                     )
                     .child(
-                        Button::new("welcome-sheet")
-                            .small()
-                            .outline()
-                            .label("Preview Cheat Sheet")
+                        Button::new("bar-cheat-sheet")
+                            .ghost()
+                            .xsmall()
+                            .icon(AssetIcon::BookOpen)
+                            .label("Cheat Sheet")
+                            .tooltip("Toggle 2×4 Cheat Sheet overlay (Ctrl+/)")
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.toggle_cheat_sheet(cx);
                                 cx.notify();
                             })),
-                    ),
+                    )
+                    .child(guide_btn),
             )
     }
 
-    /// 4-card feature discovery strip so new users never miss key capabilities.
-    fn feature_discovery_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette(cx);
-        let open = self.show_features;
-        let ha_summary = if self.snapshot.ha.connected {
-            format!("Connected · {} entities", self.snapshot.ha.entity_count)
-        } else if self.snapshot.ha.configured {
-            "Configured · check status".to_string()
-        } else {
-            "Lights, switches, webhooks & APIs".to_string()
-        };
-        let mon_summary = if !self.snapshot.monitors.is_empty() {
-            format!(
-                "{} monitor(s) · brightness & auto-switch",
-                self.snapshot.monitors.len()
-            )
-        } else {
-            "Brightness, contrast & USB switcher".to_string()
-        };
-
-        type TileClick = Box<dyn Fn(&mut OctoPadApp, &mut Context<OctoPadApp>)>;
-        let tile = |id: &'static str,
-                    icon: AssetIcon,
-                    title: &'static str,
-                    desc: String,
-                    on_click: TileClick| {
-            v_flex()
-                .id(id)
-                .flex_1()
-                .min_w(px(210.))
-                .p_3()
-                .gap_1()
-                .rounded_xl()
-                .bg(p.card())
-                .border_1()
-                .border_color(p.border())
-                .cursor_pointer()
-                .hover(|s| s.border_color(p.accent()))
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    on_click(app, cx);
-                }))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(Icon::new(icon).size(px(15.)).text_color(p.accent()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text())
-                                .child(title),
-                        ),
-                )
-                .child(muted_text(&p, desc))
-        };
-
-        v_flex()
-            .w_full()
-            .max_w(px(820.))
-            .gap_2()
-            .child(
+    /// Lightweight modal holding the 3-step quick start guide and gesture tips.
+    pub(crate) fn open_guide_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entity = cx.entity();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let p = crate::theme::palette(cx.theme());
+            let badge_fg = cx.theme().primary_foreground;
+            let step = |num: &'static str, title: &'static str, body: &'static str| {
                 h_flex()
-                    .items_center()
-                    .gap_2()
+                    .gap_3()
+                    .items_start()
                     .child(
                         div()
+                            .size(px(22.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(p.accent())
+                            .text_color(badge_fg)
                             .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.muted())
-                            .child("DISCOVER FEATURES"),
+                            .font_weight(FontWeight::BOLD)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(num),
                     )
-                    .child(div().flex_1())
                     .child(
-                        Button::new("toggle-features")
-                            .ghost()
-                            .xsmall()
-                            .label(if open { "Hide" } else { "Explore features" })
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.show_features = !app.show_features;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .when(open, |this| {
-                this.child(
-                    h_flex()
-                        .gap_2()
-                        .child(tile(
-                            "feat-hud",
-                            AssetIcon::BookOpen,
-                            "On-Screen HUD & Cheat Sheet",
-                            "Floating OSD pill & 2×4 overlay (Ctrl+/)".into(),
-                            Box::new(|app, cx| {
-                                app.settings_tab = SettingsTab::General;
-                                app.go(Page::Settings, cx);
-                            }),
-                        ))
-                        .child(tile(
-                            "feat-monitor",
-                            AssetIcon::SunMedium,
-                            "Monitor DDC/CI & Auto-Switch",
-                            mon_summary,
-                            Box::new(|app, cx| {
-                                app.integrations_tab = IntegrationsTab::Monitor;
-                                app.go(Page::Integrations, cx);
-                            }),
-                        )),
-                )
+                        v_flex()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text())
+                                    .child(title),
+                            )
+                            .child(muted_text(&p, body)),
+                    )
+            };
+            dialog
+                .title("Quick Start Guide")
+                .w(px(460.))
                 .child(
+                    v_flex()
+                        .gap_3()
+                        .child(step(
+                            "1",
+                            "Connect or edit offline",
+                            "Plug in USB, pair Bluetooth, or set up buttons now.",
+                        ))
+                        .child(step(
+                            "2",
+                            "Pick a recipe or edit B2–B8",
+                            "Each key holds Single, Double, and Hold actions across 2 layers.",
+                        ))
+                        .child(step(
+                            "3",
+                            "Press Ctrl+/ for Cheat Sheet",
+                            "Pop up a floating 2×4 overlay anytime you forget a key.",
+                        ))
+                        .child(
+                            div()
+                                .mt_1()
+                                .px_3()
+                                .py_2()
+                                .rounded_lg()
+                                .bg(p.panel())
+                                .border_1()
+                                .border_color(p.border())
+                                .child(muted_text(
+                                    &p,
+                                    "Drag to swap · Right-click menu · Click trigger dots to jump",
+                                )),
+                        ),
+                )
+                .footer(
                     h_flex()
                         .gap_2()
-                        .child(tile(
-                            "feat-ha",
-                            AssetIcon::House,
-                            "Home Assistant & Webhooks",
-                            ha_summary,
-                            Box::new(|app, cx| {
-                                app.integrations_tab = IntegrationsTab::HomeAssistant;
-                                app.go(Page::Integrations, cx);
-                            }),
-                        ))
-                        .child(tile(
-                            "feat-recipes",
-                            AssetIcon::Lightbulb,
-                            "1-Click Action Recipes",
-                            "18 action kinds ready to drop onto any key".into(),
-                            Box::new(|app, cx| {
-                                app.go(Page::Profiles, cx);
-                            }),
-                        )),
+                        .justify_end()
+                        .child(
+                            Button::new("guide-recipes")
+                                .outline()
+                                .label("Browse Recipes")
+                                .on_click({
+                                    let entity = entity.clone();
+                                    move |_, window, cx| {
+                                        entity.update(cx, |app, cx| app.go(Page::Profiles, cx));
+                                        window.close_dialog(cx);
+                                    }
+                                }),
+                        )
+                        .child(Button::new("guide-ok").primary().label("Got it").on_click({
+                            let entity = entity.clone();
+                            move |_, window, cx| {
+                                entity.update(cx, |app, cx| {
+                                    app.send(Command::SetWelcomeDismissed { dismissed: true });
+                                    cx.notify();
+                                });
+                                window.close_dialog(cx);
+                            }
+                        })),
                 )
-            })
+        });
     }
 
     fn inspector(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -910,6 +877,9 @@ impl OctoPadApp {
                 .reserved_inspector(&p, radii.bottom_right)
                 .into_any_element();
         }
+        let needs_app = octopad_core::firmware::needs_app(
+            &self.snapshot.active_button.actions(self.trigger_tab),
+        );
         // The header stays; the trigger tabs and the action rows scroll, so a
         // button with many actions is still reachable.
         v_flex()
@@ -936,6 +906,15 @@ impl OctoPadApp {
                                 )),
                             )
                             .child(div().flex_1())
+                            .children(needs_app.map(|why| {
+                                div()
+                                    .id("needs-app-tip")
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(format!("{why}: keep OctoPad running."))
+                                            .build(window, cx)
+                                    })
+                                    .child(pill(&p, p.warn, "App"))
+                            }))
                             .child(
                                 div().text_xs().text_color(p.muted()).child(
                                     self.snapshot
@@ -1039,54 +1018,10 @@ impl OctoPadApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let p = self.palette(cx);
         let actions = self.snapshot.active_button.actions(trigger);
-        let colour = action_colour(&p, trigger);
 
         v_flex()
             .gap_2()
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(p.color(colour)))
-                    .child(div().text_sm().text_color(p.text()).child(format!(
-                        "{} · {}",
-                        trigger.label(),
-                        actions.iter().filter(|action| !action.is_none()).count()
-                    )))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new(format!("add-{}", trigger.as_str()))
-                            .ghost()
-                            .small()
-                            .icon(IconName::Plus)
-                            .tooltip("Add an action")
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                // An empty row is already the place for one.
-                                let actions = app.snapshot.active_button.actions(trigger);
-                                let empty = actions.iter().position(Action::is_none);
-                                if empty.is_none() {
-                                    app.send(Command::AddAction {
-                                        trigger,
-                                        action: None,
-                                    });
-                                }
-                                let row = empty.unwrap_or(actions.len());
-                                app.pick_kind(trigger, row, window, cx);
-                            })),
-                    ),
-            )
-            .children(octopad_core::firmware::needs_app(&actions).map(|why| {
-                h_flex().gap_2().items_center().child(
-                    div()
-                        .id("needs-app-tip")
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(format!("{why}: keep OctoPad running.")).build(window, cx)
-                        })
-                        .child(pill(&p, p.warn, "App required")),
-                )
-            }))
             .children(actions.iter().enumerate().map(|(index, action)| {
                 self.action_row(trigger, index, action, actions.len(), window, cx)
                     .into_any_element()
@@ -1124,7 +1059,7 @@ impl OctoPadApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = self.palette(cx);
-        let colour = action_colour(&p, trigger);
+        let colour = crate::kinds::kind_colour(&action.kind, p.dark);
         let at = (trigger, index);
         let picking = self.picker_row(trigger) == Some(index);
         let open = !picking && self.open_row == Some(at);
@@ -1189,7 +1124,8 @@ impl OctoPadApp {
                         row.child(self.action_form(trigger, index, action, window, cx))
                             .child(
                                 h_flex()
-                                    .gap_3()
+                                    .gap_2()
+                                    .pt_1()
                                     // The pad and the order of a list are not
                                     // something to try from here.
                                     .when(
@@ -1199,7 +1135,8 @@ impl OctoPadApp {
                                                 Button::new(id("try"))
                                                     .outline()
                                                     .xsmall()
-                                                    .label("Try it")
+                                                    .icon(AssetIcon::Play)
+                                                    .label("Test")
                                                     .tooltip("Run this action now, without the pad")
                                                     .disabled(!action.is_ready())
                                                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -1214,9 +1151,11 @@ impl OctoPadApp {
                                     )
                                     .child(
                                         Button::new(id("kind"))
-                                            .link()
+                                            .ghost()
                                             .xsmall()
-                                            .label("Change to another action…")
+                                            .icon(AssetIcon::ArrowLeftRight)
+                                            .label("Change")
+                                            .tooltip("Switch to another action type")
                                             .on_click(cx.listener(move |app, _, window, cx| {
                                                 app.pick_kind(trigger, index, window, cx);
                                             })),
@@ -1253,20 +1192,39 @@ impl OctoPadApp {
             (action_summary(action), Some(label))
         };
         let missing = !action.is_ready();
+        let cat = crate::kinds::kind_colour(&action.kind, p.dark);
+        let cat_hsla: Hsla = rgb(cat).into();
         Button::new(format!("row-{}-{index}", trigger.as_str()))
             .ghost()
             .flex_1()
             .min_w_0()
-            .h(px(40.))
+            .h(px(46.))
             .px_1()
             .justify_start()
             .child(
                 h_flex()
                     .w_full()
                     .min_w_0()
-                    .gap_2()
+                    .gap_2p5()
                     .items_center()
-                    .child(Icon::new(crate::kinds::kind_icon(&action.kind)).text_color(p.muted()))
+                    .child(
+                        div()
+                            .size(px(34.))
+                            .flex_none()
+                            .rounded_lg()
+                            .bg(Hsla {
+                                a: if p.dark { 0.16 } else { 0.12 },
+                                ..cat_hsla
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Icon::new(crate::kinds::kind_icon(&action.kind))
+                                    .size(px(17.))
+                                    .text_color(rgb(cat)),
+                            ),
+                    )
                     .child(
                         v_flex()
                             .flex_1()
@@ -1650,6 +1608,11 @@ impl OctoPadApp {
                 let title_str = (*title).to_string();
                 let desc_str = (*desc).to_string();
                 let acts = actions.clone();
+                let cat = acts
+                    .first()
+                    .map(|a| crate::kinds::kind_colour(&a.kind, p.dark))
+                    .unwrap_or(p.accent);
+                let cat_hsla: Hsla = rgb(cat).into();
                 row = row.child(
                     h_flex()
                         .flex_1()
@@ -1667,13 +1630,13 @@ impl OctoPadApp {
                                 .flex_none()
                                 .rounded_lg()
                                 .bg(Hsla {
-                                    a: 0.14,
-                                    ..p.accent().into()
+                                    a: if p.dark { 0.16 } else { 0.14 },
+                                    ..cat_hsla
                                 })
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(Icon::new(*icon).size(px(16.)).text_color(p.accent())),
+                                .child(Icon::new(*icon).size(px(16.)).text_color(rgb(cat))),
                         )
                         .child(
                             v_flex()
@@ -2282,18 +2245,18 @@ impl OctoPadApp {
                             self.snapshot.app_version
                         ),
                     ))
-                    .when(self.snapshot.welcome_dismissed, |this| {
-                        this.child(h_flex().child(
-                            Button::new("show-welcome-again")
+                    .child(
+                        h_flex().child(
+                            Button::new("open-guide-settings")
                                 .small()
                                 .outline()
-                                .label("Show welcome guide again")
-                                .on_click(cx.listener(|app, _, _, cx| {
-                                    app.send(Command::SetWelcomeDismissed { dismissed: false });
-                                    app.go(Page::Buttons, cx);
+                                .icon(AssetIcon::CircleQuestionMark)
+                                .label("Quick Start Guide")
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.open_guide_dialog(window, cx);
                                 })),
-                        ))
-                    }),
+                        ),
+                    ),
             )
     }
 

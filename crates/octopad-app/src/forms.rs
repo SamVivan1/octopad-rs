@@ -751,9 +751,9 @@ impl OctoPadApp {
             .link()
             .xsmall()
             .label(if self.advanced {
-                "Hide advanced"
+                "Less options"
             } else {
-                "Advanced…"
+                "More options…"
             })
             .on_click(cx.listener(|app, _, _, cx| {
                 app.advanced = !app.advanced;
@@ -911,7 +911,7 @@ impl OctoPadApp {
                     })
                     .child(self.field_row("Modifiers", chips, cx))
                     .child(self.field_row("Key", key, cx))
-                    .child(note(&p, "A-Z, 0-9, F1-F24, ENTER, ESC, TAB, SPACE, BACKSPACE, DELETE, arrows, HOME, END, PAGE_UP, PAGE_DOWN"))
+                    .child(note(&p, "e.g. A–Z, F1–F24, ENTER, SPACE, arrows"))
                     .into_any_element()
             }
             "text" => {
@@ -952,7 +952,7 @@ impl OctoPadApp {
                     .flex_wrap()
                     .child(self.chip(
                         id("restore"),
-                        "Restore previous clipboard",
+                        "Restore clipboard",
                         restore,
                         (trigger, index),
                         cx,
@@ -965,7 +965,7 @@ impl OctoPadApp {
                     ))
                     .child(self.chip(
                         id("enter"),
-                        "Press Enter after paste",
+                        "Press Enter",
                         press_enter,
                         (trigger, index),
                         cx,
@@ -1009,10 +1009,6 @@ impl OctoPadApp {
                     .gap_2()
                     .child(self.field_row("Text to paste", text, cx))
                     .child(toggles)
-                    .child(note(
-                        &p,
-                        "Best for long snippets, line breaks, and emoji. Text is hidden from notifications.",
-                    ))
                     .child(h_flex().child(self.advanced_toggle(id("advanced"), cx)))
                     .when(self.advanced, |form| {
                         form.child(self.field_row("Paste shortcut", shortcuts, cx))
@@ -1133,20 +1129,30 @@ impl OctoPadApp {
                     .get("focusIfRunning")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
+                let focus_tip = if cfg!(windows) {
+                    "Prefers windows on the monitor under your cursor and restores minimized windows."
+                } else {
+                    "Prefers windows on your cursor's monitor where supported (falls back to launch on strict Wayland)."
+                };
                 let behavior = h_flex()
                     .gap_1()
                     .flex_wrap()
-                    .child(self.chip(
-                        id("focus-existing"),
-                        "Focus existing window",
-                        focus_if_running,
-                        (trigger, index),
-                        cx,
-                        |action| {
-                            action.fields.insert("focusIfRunning".into(), json!(true));
-                            true
-                        },
-                    ))
+                    .child(
+                        div()
+                            .id(id("focus-existing-wrap"))
+                            .tooltip(move |window, cx| Tooltip::new(focus_tip).build(window, cx))
+                            .child(self.chip(
+                                id("focus-existing"),
+                                "Focus existing window",
+                                focus_if_running,
+                                (trigger, index),
+                                cx,
+                                |action| {
+                                    action.fields.insert("focusIfRunning".into(), json!(true));
+                                    true
+                                },
+                            )),
+                    )
                     .child(self.chip(
                         id("always-new"),
                         "Always launch new",
@@ -1158,11 +1164,6 @@ impl OctoPadApp {
                             true
                         },
                     ));
-                let focus_note = if cfg!(windows) {
-                    "Prefers windows on the monitor under your cursor and restores minimized windows."
-                } else {
-                    "Prefers windows on your cursor's monitor where supported (falls back to launch on strict Wayland)."
-                };
                 v_flex()
                     .gap_2()
                     .child(self.field_row(
@@ -1185,7 +1186,6 @@ impl OctoPadApp {
                             .child(rescan),
                     )
                     .child(self.field_row("When already open", behavior, cx))
-                    .child(note(&p, focus_note))
                     .child(h_flex().child(self.advanced_toggle(id("advanced"), cx)))
                     .when(self.advanced, |form| {
                         form.child(self.field_row("Shortcut or program path", path, cx))
@@ -1221,11 +1221,7 @@ impl OctoPadApp {
                 if let Some(msg) = validation_err {
                     col = col.child(div().text_xs().text_color(p.color(p.warn)).child(msg));
                 }
-                col.child(note(
-                    &p,
-                    "Supports websites (https://...) and app links (obsidian://, vscode://, notion://, spotify:). Local paths are blocked.",
-                ))
-                .into_any_element()
+                col.into_any_element()
             }
             "audio_output" => {
                 let sinks = action.array_field("sinks");
@@ -1540,6 +1536,7 @@ impl OctoPadApp {
                     .link()
                     .xsmall()
                     .disabled(loading)
+                    .tooltip("Works on external monitors with DDC/CI enabled (not built-in laptop screens).")
                     .label(if loading {
                         "Scanning monitors…"
                     } else {
@@ -1552,10 +1549,10 @@ impl OctoPadApp {
 
                 let mut form = v_flex()
                     .gap_2()
-                    .child(self.field_row("Monitor", monitor_chips, cx))
                     .child(self.field_row("Control", feature_chips, cx))
                     .child(self.field_row("Mode", mode_chips, cx));
 
+                let mut custom_row: Option<AnyElement> = None;
                 match mode.as_str() {
                     "step" => {
                         let cur_delta = action
@@ -1608,9 +1605,8 @@ impl OctoPadApp {
                                 }
                             },
                         );
-                        form = form
-                            .child(self.field_row("Step size", quick, cx))
-                            .child(self.field_row("Custom step (-100 to 100)", custom, cx));
+                        form = form.child(self.field_row("Step size", quick, cx));
+                        custom_row = Some(self.field_row("Custom step (-100 to 100)", custom, cx));
                     }
                     "set" => {
                         let cur_val = action.fields.get("value").and_then(Value::as_i64);
@@ -1649,9 +1645,8 @@ impl OctoPadApp {
                                 }
                             },
                         );
-                        form = form
-                            .child(self.field_row("Level", quick, cx))
-                            .child(self.field_row("Custom level (0 to 100)", custom, cx));
+                        form = form.child(self.field_row("Level", quick, cx));
+                        custom_row = Some(self.field_row("Custom level (0 to 100)", custom, cx));
                     }
                     "cycle" => {
                         let presets = parse_percent_presets(action.fields.get("presets"));
@@ -1722,19 +1717,23 @@ impl OctoPadApp {
                                 }
                             },
                         );
-                        form = form
-                            .child(self.field_row("Presets", quick, cx))
-                            .child(self.field_row("Custom levels (comma-separated)", custom, cx));
+                        form = form.child(self.field_row("Presets", quick, cx));
+                        custom_row =
+                            Some(self.field_row("Custom levels (comma-separated)", custom, cx));
                     }
                     _ => {}
                 }
 
-                form.child(note(
-                    &p,
-                    "Works on external monitors with DDC/CI enabled (not built-in laptop screens).",
-                ))
-                .child(refresh)
-                .into_any_element()
+                form.child(h_flex().child(self.advanced_toggle(id("advanced"), cx)))
+                    .when(self.advanced, |form| {
+                        let form = form.child(self.field_row("Monitor", monitor_chips, cx));
+                        let form = match custom_row {
+                            Some(row) => form.child(row),
+                            None => form,
+                        };
+                        form.child(h_flex().child(refresh))
+                    })
+                    .into_any_element()
             }
             "bash_script" => {
                 let input = self.text_field(
@@ -1820,10 +1819,7 @@ impl OctoPadApp {
                 v_flex()
                     .gap_2()
                     .child(self.field_row("Webhook URL", url, cx))
-                    .child(note(
-                        &p,
-                        "POSTs an empty JSON body to this URL. The URL is the secret: no token is sent.",
-                    ))
+                    .child(note(&p, "POSTs an empty JSON body to this URL."))
                     .into_any_element()
             }
             "http_request" => {

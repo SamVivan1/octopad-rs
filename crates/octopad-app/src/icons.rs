@@ -10,10 +10,12 @@ icon_assets!(
     Extra,
     [
         AppWindow,
+        ArrowLeftRight,
         BookOpen,
         Camera,
         Check,
         CircleAlert,
+        CircleQuestionMark,
         ClipboardPaste,
         Globe,
         House,
@@ -30,6 +32,7 @@ icon_assets!(
         Music,
         Play,
         Plug,
+        Plus,
         Power,
         Send,
         SkipBack,
@@ -83,12 +86,16 @@ mod tests {
             .iter()
             .filter_map(|icon| icon.icon_name());
         for icon in kinds.chain(hud_icons).chain([
+            IconName::ArrowLeftRight,
             IconName::BookOpen,
             IconName::Check,
+            IconName::CircleQuestionMark,
             IconName::Lightbulb,
             IconName::Moon,
             IconName::MousePointerClick,
+            IconName::Play,
             IconName::Plug,
+            IconName::Plus,
             IconName::Sparkles,
             IconName::Sun,
             IconName::X,

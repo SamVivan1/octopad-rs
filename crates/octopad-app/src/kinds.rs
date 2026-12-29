@@ -76,6 +76,74 @@ const GROUPS: [(&str, &[KindHint]); 6] = [
     ),
 ];
 
+pub(crate) fn kind_colour(kind: &str, dark: bool) -> u32 {
+    match kind {
+        "monitor_brightness" | "monitor_input" => {
+            if dark {
+                0xfbbf24
+            } else {
+                0xd97706
+            }
+        }
+        "open_url" => {
+            if dark {
+                0x38bdf8
+            } else {
+                0x0284c7
+            }
+        }
+        "http_request" | "ha_webhook" => {
+            if dark {
+                0x8b7bff
+            } else {
+                0x6355e8
+            }
+        }
+        "clipboard_paste" | "text" | "shortcut" => {
+            if dark {
+                0x34d399
+            } else {
+                0x059669
+            }
+        }
+        "home_assistant" => {
+            if dark {
+                0x22d3ee
+            } else {
+                0x0891b2
+            }
+        }
+        "media" | "audio_output" => {
+            if dark {
+                0xfb7185
+            } else {
+                0xe11d48
+            }
+        }
+        "launch_app" | "system_action" | "bash_script" => {
+            if dark {
+                0xa78bfa
+            } else {
+                0x7c3aed
+            }
+        }
+        "mode_toggle" | "host_switch" | "delay" => {
+            if dark {
+                0x94a3b8
+            } else {
+                0x475569
+            }
+        }
+        _ => {
+            if dark {
+                0x64748b
+            } else {
+                0x94a3b8
+            }
+        }
+    }
+}
+
 pub(crate) fn kind_icon(kind: &str) -> IconName {
     match kind {
         "shortcut" => IconName::Keyboard,
@@ -219,6 +287,8 @@ impl OctoPadApp {
             );
             for (kind, hint) in kinds {
                 let current = action.is(kind);
+                let cat = kind_colour(kind, p.dark);
+                let cat_hsla: Hsla = rgb(cat).into();
                 list = list.child(
                     Button::new(format!("pick-{}-{index}-{kind}", trigger.as_str()))
                         .ghost()
@@ -231,11 +301,30 @@ impl OctoPadApp {
                                 .w_full()
                                 .gap_3()
                                 .items_center()
-                                .child(Icon::new(kind_icon(kind)).text_color(if current {
-                                    p.accent()
-                                } else {
-                                    p.muted()
-                                }))
+                                .child(
+                                    div()
+                                        .size(px(28.))
+                                        .flex_none()
+                                        .rounded_md()
+                                        .bg(Hsla {
+                                            a: if p.dark { 0.16 } else { 0.12 },
+                                            ..cat_hsla
+                                        })
+                                        .when(current, |this| {
+                                            this.border_1().border_color(Hsla {
+                                                a: if p.dark { 0.45 } else { 0.35 },
+                                                ..cat_hsla
+                                            })
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            Icon::new(kind_icon(kind))
+                                                .size(px(15.))
+                                                .text_color(rgb(cat)),
+                                        ),
+                                )
                                 .child(
                                     v_flex()
                                         .items_start()
