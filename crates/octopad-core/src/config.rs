@@ -1132,7 +1132,7 @@ pub const MEDIA_KEYS: [(&str, &str); 6] = [
     ("MUTE", "Mute"),
 ];
 
-pub const BUILT_IN_PRESETS: [(&str, &str, &str); 3] = [
+pub const BUILT_IN_PRESETS: [(&str, &str, &str); 5] = [
     (
         "default",
         "Default (Desktop and Native HA)",
@@ -1147,6 +1147,16 @@ pub const BUILT_IN_PRESETS: [(&str, &str, &str); 3] = [
         "media",
         "Media and Streaming",
         "Play/pause, volume, and mute for music control.",
+    ),
+    (
+        "dual_monitor",
+        "Dual-Monitor & KVM",
+        "Brightness day/night toggle, contrast steps, monitor input switch, and audio switcher.",
+    ),
+    (
+        "creator_automation",
+        "Creator & Automation",
+        "Focus apps, quick links, clipboard snippet paste, mute mic, media control, and HTTP webhook.",
     ),
 ];
 
@@ -1165,8 +1175,7 @@ pub fn apply_builtin_preset(id: &str) -> Value {
             buttons[3]["label"] = json!("Lock Screen");
             buttons[3]["single"] = preset_action("lock_screen", "Lock Windows Session");
             buttons[4]["label"] = json!("VS Code");
-            buttons[4]["single"] =
-                json!({"type": "launch_app", "desktopId": "", "appName": "Visual Studio Code"});
+            buttons[4]["single"] = json!({"type": "launch_app", "desktopId": "", "appName": "Visual Studio Code", "focusIfRunning": true});
         }
         "media" => {
             buttons[1]["label"] = json!("Play / Pause");
@@ -1177,6 +1186,91 @@ pub fn apply_builtin_preset(id: &str) -> Value {
             buttons[3]["single"] = preset_action("volume_up_5", "Volume Up (+5%)");
             buttons[4]["label"] = json!("Mute");
             buttons[4]["single"] = preset_action("volume_toggle_mute", "Toggle Speaker Mute");
+        }
+        "dual_monitor" => {
+            buttons[1]["label"] = json!("Day / Night");
+            buttons[1]["single"] = json!({
+                "type": "monitor_brightness",
+                "monitor": "all",
+                "feature": "brightness",
+                "mode": "cycle",
+                "presets": [20, 80]
+            });
+            buttons[2]["label"] = json!("Bright -10%");
+            buttons[2]["single"] = json!({
+                "type": "monitor_brightness",
+                "monitor": "all",
+                "feature": "brightness",
+                "mode": "step",
+                "delta": -10
+            });
+            buttons[3]["label"] = json!("Bright +10%");
+            buttons[3]["single"] = json!({
+                "type": "monitor_brightness",
+                "monitor": "all",
+                "feature": "brightness",
+                "mode": "step",
+                "delta": 10
+            });
+            buttons[4]["label"] = json!("Monitor Input");
+            buttons[4]["single"] = json!({
+                "type": "monitor_input",
+                "monitor": "",
+                "inputs": []
+            });
+            buttons[5]["label"] = json!("Switch Audio");
+            buttons[5]["single"] = json!({"type": "audio_output", "sinks": []});
+            buttons[6]["label"] = json!("Contrast +10%");
+            buttons[6]["single"] = json!({
+                "type": "monitor_brightness",
+                "monitor": "",
+                "feature": "contrast",
+                "mode": "step",
+                "delta": 10
+            });
+            buttons[7]["label"] = json!("Switch Host");
+            buttons[7]["single"] = json!({"type": "host_switch", "host": "next"});
+        }
+        "creator_automation" => {
+            buttons[1]["label"] = json!("Mute Mic");
+            buttons[1]["single"] = preset_action("mic_toggle_mute", "Toggle Microphone Mute");
+            buttons[2]["label"] = json!("Play / Pause");
+            buttons[2]["single"] = json!({"type": "media", "mediaKey": "PLAY_PAUSE"});
+            buttons[3]["label"] = json!("Obsidian");
+            buttons[3]["single"] = json!({"type": "open_url", "url": "obsidian://open"});
+            buttons[4]["label"] = json!("VS Code");
+            buttons[4]["single"] = json!({
+                "type": "launch_app",
+                "desktopId": "",
+                "appName": "Visual Studio Code",
+                "focusIfRunning": true
+            });
+            buttons[5]["label"] = json!("Paste Snippet");
+            buttons[5]["single"] = json!({
+                "type": "clipboard_paste",
+                "text": "",
+                "restoreClipboard": true,
+                "pressEnter": false,
+                "pasteShortcut": "ctrl_v"
+            });
+            buttons[6]["label"] = json!("HTTP Trigger");
+            buttons[6]["single"] = json!({
+                "type": "http_request",
+                "method": "POST",
+                "url": "",
+                "bodyFormat": "json",
+                "body": "",
+                "headers": [],
+                "timeoutSecs": 10
+            });
+            buttons[7]["label"] = json!("Day / Night");
+            buttons[7]["single"] = json!({
+                "type": "monitor_brightness",
+                "monitor": "all",
+                "feature": "brightness",
+                "mode": "cycle",
+                "presets": [20, 80]
+            });
         }
         _ => {}
     }
@@ -1326,6 +1420,30 @@ mod tests {
         let productivity =
             Config::from_value(&apply_builtin_preset("productivity")).expect("valid");
         assert_eq!(productivity.modes[0].buttons[4].label, "VS Code");
+
+        let dual = Config::from_value(&apply_builtin_preset("dual_monitor")).expect("valid");
+        assert_eq!(dual.modes[0].buttons[1].label, "Day / Night");
+        assert_eq!(
+            dual.modes[0].buttons[1].single.as_slice()[0].kind,
+            "monitor_brightness"
+        );
+        assert_eq!(dual.modes[1], default.modes[1]);
+
+        let creator =
+            Config::from_value(&apply_builtin_preset("creator_automation")).expect("valid");
+        assert_eq!(creator.modes[0].buttons[3].label, "Obsidian");
+        assert_eq!(
+            creator.modes[0].buttons[3].single.as_slice()[0].kind,
+            "open_url"
+        );
+        assert_eq!(
+            creator.modes[0].buttons[5].single.as_slice()[0].kind,
+            "clipboard_paste"
+        );
+        assert_eq!(
+            creator.modes[0].buttons[6].single.as_slice()[0].kind,
+            "http_request"
+        );
         assert_eq!(default_value(), default_value());
     }
 

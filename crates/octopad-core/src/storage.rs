@@ -94,6 +94,19 @@ pub fn save_follow_pad(paths: &CorePaths, follow: bool) -> Result<(), CoreError>
     save_ui_value(paths, "followPad", serde_json::json!(follow))
 }
 
+/// Whether the user dismissed the first-run welcome card in `ui.json`.
+pub fn load_welcome_dismissed(paths: &CorePaths) -> bool {
+    std::fs::read_to_string(paths.ui_file())
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.get("welcomeDismissed")?.as_bool())
+        .unwrap_or(false)
+}
+
+pub fn save_welcome_dismissed(paths: &CorePaths, dismissed: bool) -> Result<(), CoreError> {
+    save_ui_value(paths, "welcomeDismissed", serde_json::json!(dismissed))
+}
+
 /// Machine-local monitor auto-switch settings from `ui.json`.
 pub fn load_monitor_auto_switch(paths: &CorePaths) -> crate::snapshot::MonitorAutoSwitch {
     std::fs::read_to_string(paths.ui_file())

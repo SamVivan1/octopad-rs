@@ -60,30 +60,44 @@ impl Palette {
         rgb(self.accent)
     }
 
-    /// Soft Neo: a surface that stands out of the background. Two shadows,
-    /// one lit from the top left and one cast to the bottom right.
+    /// Modern soft elevation shadow: subtle cast downward with a whisper of
+    /// top highlight so surfaces separate cleanly in both light and dark modes.
     pub fn raised(&self, size: f32) -> Vec<BoxShadow> {
-        let (cast, lit) = if self.dark {
-            (hsla(0., 0., 0., 0.55), hsla(0., 0., 1., 0.045))
+        if self.dark {
+            vec![
+                BoxShadow {
+                    color: hsla(0., 0., 0., 0.50),
+                    offset: point(px(0.), px(size * 0.6)),
+                    blur_radius: px(size * 2.0),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: hsla(0., 0., 1., 0.04),
+                    offset: point(px(0.), px(-1.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+            ]
         } else {
-            (hsla(0.6, 0.16, 0.62, 0.55), hsla(0., 0., 1., 0.9))
-        };
-        vec![
-            BoxShadow {
-                color: cast,
-                offset: point(px(size * 0.5), px(size * 0.5)),
-                blur_radius: px(size * 1.2),
-                spread_radius: px(0.),
-                inset: false,
-            },
-            BoxShadow {
-                color: lit,
-                offset: point(px(-size * 0.4), px(-size * 0.4)),
-                blur_radius: px(size),
-                spread_radius: px(0.),
-                inset: false,
-            },
-        ]
+            vec![
+                BoxShadow {
+                    color: hsla(0.62, 0.22, 0.30, 0.08),
+                    offset: point(px(0.), px(size * 0.5)),
+                    blur_radius: px(size * 2.0),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: hsla(0.62, 0.16, 0.45, 0.05),
+                    offset: point(px(0.), px(1.)),
+                    blur_radius: px(2.),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+            ]
+        }
     }
 }
 
@@ -135,12 +149,12 @@ struct Scheme {
 }
 
 const DARK: Scheme = Scheme {
-    bg: 0x1b1d23,
-    surface: 0x22252c,
-    sunken: 0x15171b,
-    border: 0x2d313a,
-    text: 0xe8eaf0,
-    muted: 0x8a91a0,
+    bg: 0x13151a,
+    surface: 0x1b1e26,
+    sunken: 0x0e1015,
+    border: 0x2a2f3c,
+    text: 0xf0f2f7,
+    muted: 0x8c95a8,
     accent: 0x8b7bff,
     accent_fg: 0x120d2e,
     ok: 0x4ade80,
@@ -150,13 +164,13 @@ const DARK: Scheme = Scheme {
 };
 
 const LIGHT: Scheme = Scheme {
-    bg: 0xe6e9ef,
-    surface: 0xeceff4,
-    sunken: 0xdadee6,
-    border: 0xd0d5de,
-    text: 0x2b3140,
-    muted: 0x657086,
-    accent: 0x6c5ce7,
+    bg: 0xf3f5f9,
+    surface: 0xffffff,
+    sunken: 0xe6eaf2,
+    border: 0xdce1eb,
+    text: 0x161922,
+    muted: 0x5e677a,
+    accent: 0x6355e8,
     accent_fg: 0xffffff,
     ok: 0x15803d,
     warn: 0xb45309,

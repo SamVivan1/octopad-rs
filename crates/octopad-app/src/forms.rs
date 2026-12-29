@@ -1214,15 +1214,6 @@ impl OctoPadApp {
                         });
                     },
                 );
-                let test_btn = Button::new(id("test-url"))
-                    .outline()
-                    .small()
-                    .disabled(!action.is_ready() || validation_err.is_some())
-                    .label("Test open")
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.send(Command::TestAction { trigger, index });
-                        cx.notify();
-                    }));
                 let mut col =
                     v_flex()
                         .gap_2()
@@ -1230,12 +1221,11 @@ impl OctoPadApp {
                 if let Some(msg) = validation_err {
                     col = col.child(div().text_xs().text_color(p.color(p.warn)).child(msg));
                 }
-                col.child(h_flex().child(test_btn))
-                    .child(note(
-                        &p,
-                        "Supports websites (https://...) and app links (obsidian://, vscode://, notion://, spotify:). Local paths are blocked.",
-                    ))
-                    .into_any_element()
+                col.child(note(
+                    &p,
+                    "Supports websites (https://...) and app links (obsidian://, vscode://, notion://, spotify:). Local paths are blocked.",
+                ))
+                .into_any_element()
             }
             "audio_output" => {
                 let sinks = action.array_field("sinks");
@@ -2002,6 +1992,7 @@ impl OctoPadApp {
                                 }
                                 false
                             });
+                            app.clear_form_fields();
                             cx.notify();
                         }));
                     header_rows = header_rows.child(

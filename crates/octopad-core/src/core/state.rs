@@ -68,6 +68,7 @@ pub(super) struct AppState {
     pub(super) theme: crate::snapshot::ThemePref,
     /// The layer tab follows the layer the pad is on.
     pub(super) follow_pad: bool,
+    pub(super) welcome_dismissed: bool,
     pub(super) pick_mode: bool,
     /// The pad can type text and shortcuts itself (`caps=padtype`).
     pub(super) padtype_offered: bool,
@@ -200,6 +201,7 @@ impl AppState {
 
         let theme = storage::load_theme(&paths);
         let follow_pad = storage::load_follow_pad(&paths);
+        let welcome_dismissed = storage::load_welcome_dismissed(&paths);
         let monitor_auto_switch = storage::load_monitor_auto_switch(&paths);
         let hud = storage::load_hud_settings(&paths);
         Self {
@@ -227,6 +229,7 @@ impl AppState {
             ble_initial: Arc::new(Mutex::new(Vec::new())),
             theme,
             follow_pad,
+            welcome_dismissed,
             pick_mode: false,
             padtype_offered: false,
             last_press: None,
@@ -506,6 +509,7 @@ impl AppState {
             updates: self.update_rt.state(),
             theme: self.theme,
             follow_pad: self.follow_pad,
+            welcome_dismissed: self.welcome_dismissed,
             pick_mode: self.pick_mode,
             last_press: self.last_press,
         }
@@ -619,7 +623,8 @@ impl AppState {
             | Command::ExportProfile
             | Command::SetInputLink { .. }
             | Command::SetTheme { .. }
-            | Command::SetFollowPad { .. } => handlers::config::handle(self, command),
+            | Command::SetFollowPad { .. }
+            | Command::SetWelcomeDismissed { .. } => handlers::config::handle(self, command),
             Command::ApplyBuiltInPreset { .. }
             | Command::SavePreset { .. }
             | Command::ApplyUserPreset { .. }

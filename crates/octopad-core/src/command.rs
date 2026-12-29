@@ -138,6 +138,10 @@ pub enum Command {
     SetFollowPad {
         follow: bool,
     },
+    /// Remember whether the first-run welcome card was dismissed in `ui.json`.
+    SetWelcomeDismissed {
+        dismissed: bool,
+    },
     /// While on, a press on the pad selects its key and runs nothing. The
     /// window turns it off when it loses sight of the user.
     SetPickMode {
@@ -275,6 +279,7 @@ impl Command {
             Self::SetInputLink { .. } => "setInputLink",
             Self::SetTheme { .. } => "setTheme",
             Self::SetFollowPad { .. } => "setFollowPad",
+            Self::SetWelcomeDismissed { .. } => "setWelcomeDismissed",
             Self::SetPickMode { .. } => "setPickMode",
             Self::SetLinkConnected { .. } => "setLinkConnected",
             Self::SetHostSlot { .. } => "setHostSlot",

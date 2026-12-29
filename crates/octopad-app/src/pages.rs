@@ -1,6 +1,7 @@
 //! Page bodies. Every value comes from the snapshot; every interaction is a
 //! [`Command`] sent to the core.
 
+use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
@@ -23,7 +24,26 @@ use crate::theme::Palette;
 pub enum Page {
     Buttons,
     Profiles,
+    Integrations,
     Settings,
+}
+
+/// The parts of the Integrations page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntegrationsTab {
+    Monitor,
+    HomeAssistant,
+}
+
+impl IntegrationsTab {
+    const ALL: [Self; 2] = [Self::Monitor, Self::HomeAssistant];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Monitor => "Monitor & Display",
+            Self::HomeAssistant => "Home Assistant",
+        }
+    }
 }
 
 /// The parts of the Settings page.
@@ -31,28 +51,17 @@ pub enum Page {
 pub enum SettingsTab {
     General,
     Pad,
-    Monitor,
-    HomeAssistant,
     Updates,
     Console,
 }
 
 impl SettingsTab {
-    const ALL: [Self; 6] = [
-        Self::General,
-        Self::Pad,
-        Self::Monitor,
-        Self::HomeAssistant,
-        Self::Updates,
-        Self::Console,
-    ];
+    const ALL: [Self; 4] = [Self::General, Self::Pad, Self::Updates, Self::Console];
 
     fn label(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Pad => "Pad",
-            Self::Monitor => "Monitor",
-            Self::HomeAssistant => "Home Assistant",
             Self::Updates => "Updates",
             Self::Console => "Console",
         }
@@ -155,7 +164,12 @@ impl OctoPadApp {
                         .gap_3()
                         .overflow_y_scrollbar()
                         .child(self.mode_switch(cx))
-                        .child(self.key_grid(cx)),
+                        .child(self.key_grid(cx))
+                        .child(self.trigger_legend_bar(cx))
+                        .when(!self.snapshot.welcome_dismissed, |this| {
+                            this.child(self.welcome_card(cx))
+                        })
+                        .child(self.feature_discovery_section(cx)),
                 ),
             )
             .child(self.inspector(window, cx))
@@ -328,19 +342,27 @@ impl OctoPadApp {
 
         // B1 is the pad's own key: its stored label and action are not what it
         // does, so name it as the inspector does.
-        let (label, summary, ha_status) = if index == octopad_core::config::RESERVED_BUTTON {
-            (
-                "Pad control".to_string(),
-                "Layer and host".to_string(),
-                None,
-            )
-        } else {
-            (
-                button.label.clone(),
-                action_summary(&button.first_action().unwrap_or_else(Action::none)),
-                self.ha_status(&button),
-            )
-        };
+        let (label, summary, key_icon, ha_status) =
+            if index == octopad_core::config::RESERVED_BUTTON {
+                (
+                    "Pad control".to_string(),
+                    "Layer and host".to_string(),
+                    Some(AssetIcon::Layers),
+                    None,
+                )
+            } else {
+                let first = button.first_action();
+                let icon = first
+                    .as_ref()
+                    .filter(|a| !a.is_none())
+                    .map(|a| crate::kinds::kind_icon(&a.kind));
+                (
+                    button.label.clone(),
+                    action_summary(&first.unwrap_or_else(Action::none)),
+                    icon,
+                    self.ha_status(&button),
+                )
+            };
         let tip = match &ha_status {
             Some((status, _)) => format!("{label}\n{summary}\n{status}"),
             None => format!("{label}\n{summary}"),
@@ -422,9 +444,9 @@ impl OctoPadApp {
             .relative()
             .flex_1()
             .min_w(px(84.))
-            .h(px(112.))
+            .h(px(118.))
             .overflow_hidden()
-            .p_3()
+            .p_2p5()
             .gap_1()
             .rounded_xl()
             .bg(linear_gradient(
@@ -493,17 +515,28 @@ impl OctoPadApp {
                     .justify_between()
                     .items_center()
                     .child(
-                        div()
-                            .w(px(24.))
-                            .h(px(24.))
-                            .rounded_full()
-                            .bg(rgb(0x2a2b33))
-                            .text_color(rgb(0xffffff))
-                            .text_xs()
-                            .flex()
+                        h_flex()
+                            .gap_1p5()
                             .items_center()
-                            .justify_center()
-                            .child(format!("B{}", index + 1)),
+                            .child(
+                                div()
+                                    .w(px(24.))
+                                    .h(px(24.))
+                                    .rounded_full()
+                                    .bg(rgb(0x2a2b33))
+                                    .text_color(rgb(0xffffff))
+                                    .text_xs()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(format!("B{}", index + 1)),
+                            )
+                            .children(key_icon.map(|icon| {
+                                Icon::new(icon)
+                                    .size(px(13.))
+                                    .text_color(rgb(0x4a4f5e))
+                                    .flex_shrink_0()
+                            })),
                     )
                     .child(h_flex().children(triggers.iter().map(|trigger| {
                         let bound = button
@@ -543,9 +576,11 @@ impl OctoPadApp {
             )
             .child(
                 div()
+                    .w_full()
+                    .truncate()
                     .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(0x1f2027))
-                    .line_clamp(2)
                     .child(label),
             )
             .child(
@@ -596,10 +631,280 @@ impl OctoPadApp {
         }))
     }
 
+    /// Compact trigger-dot legend and gesture tips directly beneath the pad.
+    fn trigger_legend_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let legend_dot = |colour: u32, text: &'static str| {
+            h_flex()
+                .gap_1()
+                .items_center()
+                .child(div().size(px(7.)).rounded_full().bg(p.color(colour)))
+                .child(div().text_xs().text_color(p.muted()).child(text))
+        };
+        h_flex()
+            .w_full()
+            .max_w(px(820.))
+            .gap_3()
+            .items_center()
+            .px_1()
+            .child(legend_dot(p.trigger_single, "Single"))
+            .child(legend_dot(p.trigger_double, "Double"))
+            .child(legend_dot(p.trigger_hold, "Hold"))
+            .child(div().flex_1())
+            .child(muted_text(
+                &p,
+                "Drag to swap · Right-click menu · Ctrl+/ Cheat Sheet",
+            ))
+    }
+
+    /// Dismissible first-run onboarding card shown until the user closes it.
+    fn welcome_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let step = |num: &'static str, title: &'static str, body: &'static str| {
+            v_flex()
+                .flex_1()
+                .min_w(px(160.))
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .items_center()
+                        .child(
+                            div()
+                                .size(px(18.))
+                                .rounded_full()
+                                .bg(p.accent())
+                                .text_color(rgb(0xffffff))
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(num),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text())
+                                .child(title),
+                        ),
+                )
+                .child(muted_text(&p, body))
+        };
+        card(&p)
+            .w_full()
+            .max_w(px(820.))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Icon::new(AssetIcon::Sparkles).text_color(p.accent()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text())
+                            .child("Get started in 30 seconds"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("welcome-dismiss")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .tooltip("Dismiss guide (bring it back in Settings > General)")
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.send(Command::SetWelcomeDismissed { dismissed: true });
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .flex_wrap()
+                    .items_start()
+                    .child(step(
+                        "1",
+                        "Connect or edit offline",
+                        "Plug in USB, pair Bluetooth, or set up buttons now.",
+                    ))
+                    .child(step(
+                        "2",
+                        "Pick a recipe or edit B2–B8",
+                        "Each key holds Single, Double, and Hold actions across 2 layers.",
+                    ))
+                    .child(step(
+                        "3",
+                        "Press Ctrl+/ anytime",
+                        "Pop up a floating 2×4 Cheat Sheet whenever you forget a key.",
+                    )),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        Button::new("welcome-recipes")
+                            .small()
+                            .primary()
+                            .label("Browse Presets & Ideas")
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.go(Page::Profiles, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("welcome-sheet")
+                            .small()
+                            .outline()
+                            .label("Preview Cheat Sheet")
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.toggle_cheat_sheet(cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    /// 4-card feature discovery strip so new users never miss key capabilities.
+    fn feature_discovery_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let open = self.show_features;
+        let ha_summary = if self.snapshot.ha.connected {
+            format!("Connected · {} entities", self.snapshot.ha.entity_count)
+        } else if self.snapshot.ha.configured {
+            "Configured · check status".to_string()
+        } else {
+            "Lights, switches, webhooks & APIs".to_string()
+        };
+        let mon_summary = if !self.snapshot.monitors.is_empty() {
+            format!(
+                "{} monitor(s) · brightness & auto-switch",
+                self.snapshot.monitors.len()
+            )
+        } else {
+            "Brightness, contrast & USB switcher".to_string()
+        };
+
+        type TileClick = Box<dyn Fn(&mut OctoPadApp, &mut Context<OctoPadApp>)>;
+        let tile = |id: &'static str,
+                    icon: AssetIcon,
+                    title: &'static str,
+                    desc: String,
+                    on_click: TileClick| {
+            v_flex()
+                .id(id)
+                .flex_1()
+                .min_w(px(210.))
+                .p_3()
+                .gap_1()
+                .rounded_xl()
+                .bg(p.card())
+                .border_1()
+                .border_color(p.border())
+                .cursor_pointer()
+                .hover(|s| s.border_color(p.accent()))
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    on_click(app, cx);
+                }))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(Icon::new(icon).size(px(15.)).text_color(p.accent()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text())
+                                .child(title),
+                        ),
+                )
+                .child(muted_text(&p, desc))
+        };
+
+        v_flex()
+            .w_full()
+            .max_w(px(820.))
+            .gap_2()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.muted())
+                            .child("DISCOVER FEATURES"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("toggle-features")
+                            .ghost()
+                            .xsmall()
+                            .label(if open { "Hide" } else { "Explore features" })
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.show_features = !app.show_features;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(open, |this| {
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .child(tile(
+                            "feat-hud",
+                            AssetIcon::BookOpen,
+                            "On-Screen HUD & Cheat Sheet",
+                            "Floating OSD pill & 2×4 overlay (Ctrl+/)".into(),
+                            Box::new(|app, cx| {
+                                app.settings_tab = SettingsTab::General;
+                                app.go(Page::Settings, cx);
+                            }),
+                        ))
+                        .child(tile(
+                            "feat-monitor",
+                            AssetIcon::SunMedium,
+                            "Monitor DDC/CI & Auto-Switch",
+                            mon_summary,
+                            Box::new(|app, cx| {
+                                app.integrations_tab = IntegrationsTab::Monitor;
+                                app.go(Page::Integrations, cx);
+                            }),
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(tile(
+                            "feat-ha",
+                            AssetIcon::House,
+                            "Home Assistant & Webhooks",
+                            ha_summary,
+                            Box::new(|app, cx| {
+                                app.integrations_tab = IntegrationsTab::HomeAssistant;
+                                app.go(Page::Integrations, cx);
+                            }),
+                        ))
+                        .child(tile(
+                            "feat-recipes",
+                            AssetIcon::Lightbulb,
+                            "1-Click Action Recipes",
+                            "18 action kinds ready to drop onto any key".into(),
+                            Box::new(|app, cx| {
+                                app.go(Page::Profiles, cx);
+                            }),
+                        )),
+                )
+            })
+    }
+
     fn inspector(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette(cx);
         let radii = window_corner_radii(window, cx);
-        let button = &self.snapshot.active_button;
         if self.snapshot.selected_button as usize == octopad_core::config::RESERVED_BUTTON {
             return self
                 .reserved_inspector(&p, radii.bottom_right)
@@ -631,15 +936,16 @@ impl OctoPadApp {
                                 )),
                             )
                             .child(div().flex_1())
-                            .child(div().text_xs().text_color(p.muted()).child(format!(
-                                "{} · pin {}",
-                                self.snapshot
-                                    .config
-                                    .mode(self.snapshot.mode_index as usize)
-                                    .map(|mode| mode.name.as_str())
-                                    .unwrap_or(""),
-                                button.pin
-                            ))),
+                            .child(
+                                div().text_xs().text_color(p.muted()).child(
+                                    self.snapshot
+                                        .config
+                                        .mode(self.snapshot.mode_index as usize)
+                                        .map(|mode| mode.name.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                ),
+                            ),
                     )
                     .child(Input::new(&self.label_input)),
             )
@@ -772,21 +1078,41 @@ impl OctoPadApp {
                     ),
             )
             .children(octopad_core::firmware::needs_app(&actions).map(|why| {
-                h_flex()
-                    .gap_2()
-                    .items_start()
-                    .child(pill(&p, p.warn, "Needs this app"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(muted_text(&p, format!("{why}: keep OctoPad running."))),
-                    )
+                h_flex().gap_2().items_center().child(
+                    div()
+                        .id("needs-app-tip")
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(format!("{why}: keep OctoPad running.")).build(window, cx)
+                        })
+                        .child(pill(&p, p.warn, "App required")),
+                )
             }))
             .children(actions.iter().enumerate().map(|(index, action)| {
                 self.action_row(trigger, index, action, actions.len(), window, cx)
                     .into_any_element()
             }))
+            .when(actions.iter().any(|a| !a.is_none()), |this| {
+                this.child(
+                    Button::new(format!("add-macro-{}", trigger.as_str()))
+                        .outline()
+                        .small()
+                        .w_full()
+                        .icon(IconName::Plus)
+                        .label("Add another action (macro)")
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            let actions = app.snapshot.active_button.actions(trigger);
+                            let empty = actions.iter().position(Action::is_none);
+                            if empty.is_none() {
+                                app.send(Command::AddAction {
+                                    trigger,
+                                    action: None,
+                                });
+                            }
+                            let row = empty.unwrap_or(actions.len());
+                            app.pick_kind(trigger, row, window, cx);
+                        })),
+                )
+            })
     }
     fn action_row(
         &self,
@@ -1173,7 +1499,212 @@ impl OctoPadApp {
             chip.outline()
         }
     }
-    // --------------------------------------------------------------- profiles
+    // --------------------------------------------------------- presets & ideas
+    fn recipe_target(&self) -> u8 {
+        if self.snapshot.selected_button as usize == octopad_core::config::RESERVED_BUTTON {
+            1
+        } else {
+            self.snapshot.selected_button
+        }
+    }
+
+    fn apply_recipe(&mut self, label: &str, actions: Vec<Action>, cx: &mut Context<Self>) {
+        let target = self.recipe_target();
+        let trigger = Trigger::Single;
+        if self.snapshot.selected_button != target {
+            self.send(Command::SelectButton { index: target });
+        }
+        // Build a complete Button copy with the recipe actions so multi-action
+        // macros replace cleanly in a single undoable command.
+        let mut button = self
+            .snapshot
+            .config
+            .button(self.snapshot.mode_index as usize, target as usize)
+            .cloned()
+            .unwrap_or_default();
+        button.label = label.to_string();
+        *button.slot_mut(trigger) = octopad_core::config::TriggerSlot::from_actions(actions);
+        self.wanted = Some((target, trigger));
+        self.send(Command::PasteButton {
+            index: target,
+            button: Box::new(button),
+        });
+        self.message = Some((
+            Level::Success,
+            format!("Applied \"{label}\" to B{} (Single).", target + 1),
+        ));
+        self.go(Page::Buttons, cx);
+    }
+
+    fn recipe_cards(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(cx);
+        let target = self.recipe_target();
+        let recipes: Vec<(&str, AssetIcon, &str, &str, Vec<Action>)> = vec![
+            (
+                "r-day-night",
+                AssetIcon::SunMedium,
+                "Day / Night Brightness",
+                "Toggle all monitors between 20% and 80% brightness.",
+                vec![
+                    Action::new("monitor_brightness")
+                        .with("monitor", serde_json::json!("all"))
+                        .with("feature", serde_json::json!("brightness"))
+                        .with("mode", serde_json::json!("cycle"))
+                        .with("presets", serde_json::json!([20, 80])),
+                ],
+            ),
+            (
+                "r-bright-up",
+                AssetIcon::Sun,
+                "Brightness +10%",
+                "Bump brightness up on every DDC/CI monitor.",
+                vec![
+                    Action::new("monitor_brightness")
+                        .with("monitor", serde_json::json!("all"))
+                        .with("feature", serde_json::json!("brightness"))
+                        .with("mode", serde_json::json!("step"))
+                        .with("delta", serde_json::json!(10)),
+                ],
+            ),
+            (
+                "r-open-link",
+                AssetIcon::Globe,
+                "Open Favorite Link",
+                "Launch Obsidian, VS Code, Notion, or any website.",
+                vec![Action::new("open_url").with("url", serde_json::json!("obsidian://open"))],
+            ),
+            (
+                "r-paste-snippet",
+                AssetIcon::ClipboardPaste,
+                "Paste Snippet & Emoji",
+                "Paste multiline text instantly while restoring your clipboard.",
+                vec![
+                    Action::new("clipboard_paste")
+                        .with(
+                            "text",
+                            serde_json::json!("Thanks! On it now 🚀\nI'll follow up shortly."),
+                        )
+                        .with("restoreClipboard", serde_json::json!(true))
+                        .with("pressEnter", serde_json::json!(false))
+                        .with("pasteShortcut", serde_json::json!("ctrl_v")),
+                ],
+            ),
+            (
+                "r-http-webhook",
+                AssetIcon::Send,
+                "Discord / n8n Webhook",
+                "Send a custom POST JSON request to automations or WLED.",
+                vec![
+                    Action::new("http_request")
+                        .with("method", serde_json::json!("POST"))
+                        .with("url", serde_json::json!(""))
+                        .with("bodyFormat", serde_json::json!("json"))
+                        .with(
+                            "body",
+                            serde_json::json!("{\"content\": \"Hello from OctoPad!\"}"),
+                        )
+                        .with("headers", serde_json::json!([]))
+                        .with("timeoutSecs", serde_json::json!(10)),
+                ],
+            ),
+            (
+                "r-focus-app",
+                AssetIcon::AppWindow,
+                "Focus or Launch App",
+                "Jump to an open window on your cursor's monitor, or open it.",
+                vec![
+                    Action::new("launch_app")
+                        .with("desktopId", serde_json::json!(""))
+                        .with("appName", serde_json::json!(""))
+                        .with("focusIfRunning", serde_json::json!(true)),
+                ],
+            ),
+            (
+                "r-work-macro",
+                AssetIcon::Sparkles,
+                "Work Mode (Macro)",
+                "Multi-step: set monitors to 80% then open your favorite link.",
+                vec![
+                    Action::new("monitor_brightness")
+                        .with("monitor", serde_json::json!("all"))
+                        .with("feature", serde_json::json!("brightness"))
+                        .with("mode", serde_json::json!("set"))
+                        .with("value", serde_json::json!(80)),
+                    Action::new("open_url").with("url", serde_json::json!("github.com")),
+                ],
+            ),
+            (
+                "r-audio-switch",
+                AssetIcon::Volume2,
+                "Switch Audio Output",
+                "Cycle between headphones and speakers in one press.",
+                vec![Action::new("audio_output").with("sinks", serde_json::json!([]))],
+            ),
+        ];
+
+        let mut grid = v_flex().gap_2();
+        for pair in recipes.chunks(2) {
+            let mut row = h_flex().gap_2().items_stretch();
+            for (id, icon, title, desc, actions) in pair {
+                let id = *id;
+                let title_str = (*title).to_string();
+                let desc_str = (*desc).to_string();
+                let acts = actions.clone();
+                row = row.child(
+                    h_flex()
+                        .flex_1()
+                        .min_w(px(260.))
+                        .p_3()
+                        .gap_3()
+                        .items_center()
+                        .rounded_xl()
+                        .bg(p.card())
+                        .border_1()
+                        .border_color(p.border())
+                        .child(
+                            div()
+                                .size(px(34.))
+                                .flex_none()
+                                .rounded_lg()
+                                .bg(Hsla {
+                                    a: 0.14,
+                                    ..p.accent().into()
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(Icon::new(*icon).size(px(16.)).text_color(p.accent())),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text())
+                                        .child(title_str.clone()),
+                                )
+                                .child(muted_text(&p, desc_str)),
+                        )
+                        .child(
+                            Button::new(id)
+                                .small()
+                                .outline()
+                                .label(format!("Use on B{}", target + 1))
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    app.apply_recipe(&title_str, acts.clone(), cx);
+                                })),
+                        ),
+                );
+            }
+            grid = grid.child(row);
+        }
+        grid
+    }
+
     pub(crate) fn page_profiles(
         &self,
         _window: &mut Window,
@@ -1181,15 +1712,52 @@ impl OctoPadApp {
     ) -> impl IntoElement {
         let p = self.palette(cx);
         let snapshot = self.snapshot.clone();
+        let target = self.recipe_target();
 
         v_flex()
             .id("profiles-page")
             .flex_1()
             .min_h_0()
             .p_4()
-            .gap_3()
+            .gap_4()
             .overflow_y_scrollbar()
-            .child(div().text_lg().text_color(p.text()).child("Profiles"))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text())
+                            .child("Presets & Ideas"),
+                    )
+                    .child(muted_text(
+                        &p,
+                        format!(
+                            "Drop a 1-click recipe onto B{}, or apply a full 8-key preset.",
+                            target + 1
+                        ),
+                    )),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.muted())
+                            .child("1-CLICK ACTION RECIPES"),
+                    )
+                    .child(self.recipe_cards(cx)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.muted())
+                    .child("FULL KEYMAP PRESETS"),
+            )
             .child(
                 h_flex()
                     .gap_3()
@@ -1385,6 +1953,61 @@ impl OctoPadApp {
             button.outline()
         }
     }
+    // ----------------------------------------------------------- integrations
+    pub(crate) fn page_integrations(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        let tab = self.integrations_tab;
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .child(
+                h_flex()
+                    .p_4()
+                    .pb_0()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text())
+                                    .child("Integrations"),
+                            )
+                            .child(muted_text(
+                                &p,
+                                "Connect external displays and smart home services.",
+                            )),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        TabBar::new("integrations-tabs")
+                            .segmented()
+                            .selected_index(
+                                IntegrationsTab::ALL
+                                    .iter()
+                                    .position(|other| *other == tab)
+                                    .unwrap_or(0),
+                            )
+                            .on_click(cx.listener(|app, index: &usize, _, cx| {
+                                app.integrations_tab = IntegrationsTab::ALL[*index];
+                                cx.notify();
+                            }))
+                            .children(IntegrationsTab::ALL.map(IntegrationsTab::label)),
+                    ),
+            )
+            .child(match tab {
+                IntegrationsTab::Monitor => self.settings_monitor(cx).into_any_element(),
+                IntegrationsTab::HomeAssistant => self.settings_ha(cx).into_any_element(),
+            })
+    }
+
     // --------------------------------------------------------------- settings
     pub(crate) fn page_settings(
         &self,
@@ -1423,8 +2046,6 @@ impl OctoPadApp {
             .child(match tab {
                 SettingsTab::General => self.settings_general(cx).into_any_element(),
                 SettingsTab::Pad => self.settings_pad(cx).into_any_element(),
-                SettingsTab::Monitor => self.settings_monitor(cx).into_any_element(),
-                SettingsTab::HomeAssistant => self.settings_ha(cx).into_any_element(),
                 SettingsTab::Updates => self.page_updates(window, cx).into_any_element(),
                 SettingsTab::Console => self.page_console(window, cx).into_any_element(),
             })
@@ -1646,7 +2267,7 @@ impl OctoPadApp {
                     .child(div().text_sm().child("Appearance"))
                     .child(muted_text(
                         &p,
-                        "Dark is the default; System follows the Windows setting.",
+                        "System follows your OS light or dark mode automatically.",
                     ))
                     .child(self.theme_segment(cx)),
             )
@@ -1660,7 +2281,19 @@ impl OctoPadApp {
                             "OctoPad v{}. Native app for an 8-key macropad with Home Assistant and local actions. MIT License - SamVivan and the OctoPad contributors.",
                             self.snapshot.app_version
                         ),
-                    )),
+                    ))
+                    .when(self.snapshot.welcome_dismissed, |this| {
+                        this.child(h_flex().child(
+                            Button::new("show-welcome-again")
+                                .small()
+                                .outline()
+                                .label("Show welcome guide again")
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.send(Command::SetWelcomeDismissed { dismissed: false });
+                                    app.go(Page::Buttons, cx);
+                                })),
+                        ))
+                    }),
             )
     }
 

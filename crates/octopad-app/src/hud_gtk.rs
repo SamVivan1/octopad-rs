@@ -1145,6 +1145,10 @@ impl GtkHud {
         self.render_cheat_sheet(false);
     }
 
+    pub(crate) fn is_active(&self) -> bool {
+        self.osd_win.is_some() || self.cheat_win.is_some()
+    }
+
     pub(crate) fn poll(&mut self) {
         pump_gtk();
         match self.cheat_action.replace(ACTION_NONE) {

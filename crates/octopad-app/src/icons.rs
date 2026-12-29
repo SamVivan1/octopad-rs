@@ -10,26 +10,33 @@ icon_assets!(
     Extra,
     [
         AppWindow,
+        BookOpen,
         Camera,
+        Check,
         CircleAlert,
         ClipboardPaste,
         Globe,
         House,
         Keyboard,
         Layers,
+        Lightbulb,
         Lock,
         Mic,
         MicOff,
         Monitor,
         MonitorSmartphone,
+        Moon,
         MousePointerClick,
         Music,
         Play,
+        Plug,
         Power,
         Send,
         SkipBack,
         SkipForward,
+        Sparkles,
         SquareTerminal,
+        Sun,
         SunMedium,
         Timer,
         Type,
@@ -75,10 +82,17 @@ mod tests {
         let hud_icons = crate::hud::HudIcon::ALL
             .iter()
             .filter_map(|icon| icon.icon_name());
-        for icon in kinds
-            .chain(hud_icons)
-            .chain([IconName::MousePointerClick, IconName::X])
-        {
+        for icon in kinds.chain(hud_icons).chain([
+            IconName::BookOpen,
+            IconName::Check,
+            IconName::Lightbulb,
+            IconName::Moon,
+            IconName::MousePointerClick,
+            IconName::Plug,
+            IconName::Sparkles,
+            IconName::Sun,
+            IconName::X,
+        ]) {
             let path = icon.path();
             assert!(
                 matches!(AppAssets.load(&path), Ok(Some(_))),

@@ -10,13 +10,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
     window_corner_radii,
 };
 use gpui_kit::*;
@@ -26,7 +27,7 @@ use octopad_core::{
 };
 
 use crate::hud::{HudIcon, HudManager, OsdPayload, resolve_osd_icon};
-use crate::pages::{Page, SettingsTab};
+use crate::pages::{IntegrationsTab, Page, SettingsTab};
 use crate::shell::single::WakeKind;
 use crate::theme::{Palette, palette};
 use crate::tray::{Tray, TrayAction};
@@ -193,6 +194,8 @@ pub struct OctoPadApp {
     flash: Option<PressFlash>,
     pub(crate) page: Page,
     pub(crate) settings_tab: SettingsTab,
+    pub(crate) integrations_tab: IntegrationsTab,
+    pub(crate) show_features: bool,
     pub(crate) sidebar_collapsed: bool,
     pub(crate) console: Vec<(Direction, String)>,
     pub(crate) message: Option<(Level, String)>,
@@ -260,6 +263,7 @@ pub struct OctoPadApp {
     saving_for: Option<Pending>,
     /// A second launch asking this window to show itself or toggle the cheat sheet.
     wake: std::sync::mpsc::Receiver<WakeKind>,
+    pending_tray: Vec<TrayAction>,
     /// Transient OSD pill and quick 2x4 cheat-sheet overlay windows.
     pub(crate) hud: HudManager,
     /// Set before a real quit so the close handler lets the window go.
@@ -286,19 +290,26 @@ impl OctoPadApp {
             ..CoreOptions::default()
         });
         let snapshot = core.snapshot();
-        // The saved Dark / Light / System choice; System follows Windows live.
-        crate::theme::apply(snapshot.theme, cx);
+        // Subscribe BEFORE sending SelectButton so the updated snapshot is
+        // guaranteed to reach the UI and auto-expand B2 on startup.
         let updates = core.subscribe();
+        if snapshot.selected_button == 0 {
+            core.send(Command::SelectButton { index: 1 });
+        }
+        // The saved Dark / Light / System choice; System follows OS appearance live.
+        crate::theme::apply(snapshot.theme, cx);
 
-        // The core owns its own thread; the app polls the subscription and
-        // repaints only when a new snapshot or event arrives. The loop is not
-        // tied to a window: it also serves the tray while none is open.
+        // Adaptive event-driven loop: 16 ms while HUD/updates are active,
+        // 50 ms when idle with window open, 150 ms when hidden to the tray.
+        // Only touches `window.update(...)` when real work is queued so GPU/CPU
+        // stay near zero while idle.
         cx.spawn(async move |this, cx| {
+            let mut next_delay = Duration::from_millis(50);
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
+                cx.background_executor().timer(next_delay).await;
+                let mut had_update = false;
                 while let Ok(update) = updates.try_recv() {
+                    had_update = true;
                     let alive = this
                         .update(cx, |app, cx| {
                             app.apply(update, cx);
@@ -308,28 +319,55 @@ impl OctoPadApp {
                         return;
                     }
                 }
-                let Ok(window) = this.update(cx, |app, cx| {
+                let Ok((window, needs_window_poll, hud_active)) = this.update(cx, |app, cx| {
                     app.hud.poll();
                     if app.window.is_none() {
                         app.poll_closed(cx);
                     }
-                    app.window
+                    let expected_title = if app.snapshot.mode_index == 1 {
+                        "OctoPad - Home Assistant Mode"
+                    } else {
+                        "OctoPad - Desktop Mode"
+                    };
+                    let pending_actions = app.tray_actions();
+                    let needs = app.start_hidden
+                        || app.message.is_some()
+                        || (app.asking.is_some() && !app.prompt_shown)
+                        || app.window_title != expected_title
+                        || !pending_actions.is_empty();
+                    if needs {
+                        app.pending_tray.extend(pending_actions);
+                    }
+                    (app.window, needs, app.hud.is_active())
                 }) else {
                     return;
                 };
-                if let Some(window) = window {
-                    // An error means the window closed in between; the next
-                    // round sees what became of the app.
+                if needs_window_poll && let Some(window) = window {
                     let _ = window.update(cx, |_, window, cx| {
                         this.update(cx, |app, cx| app.poll_tray(window, cx))
                     });
                 }
+                next_delay = if hud_active || had_update {
+                    Duration::from_millis(16)
+                } else if window.is_some() {
+                    Duration::from_millis(50)
+                } else {
+                    Duration::from_millis(150)
+                };
             }
         })
         .detach();
 
         let tray = Tray::new(&snapshot);
-        let widgets = Widgets::new(&snapshot, window, cx);
+        let mut widgets = Widgets::new(&snapshot, window, cx);
+        widgets
+            .subscriptions
+            .push(cx.observe_window_appearance(window, |app, _window, cx| {
+                if app.snapshot.theme == ThemePref::System {
+                    crate::theme::apply(ThemePref::System, cx);
+                    cx.notify();
+                }
+            }));
 
         let app = Self {
             core,
@@ -338,6 +376,8 @@ impl OctoPadApp {
             snapshot,
             page: Page::Buttons,
             settings_tab: SettingsTab::General,
+            integrations_tab: IntegrationsTab::Monitor,
+            show_features: true,
             sidebar_collapsed: false,
             console: Vec::new(),
             message: None,
@@ -379,6 +419,7 @@ impl OctoPadApp {
             prompt_shown: false,
             saving_for: None,
             wake,
+            pending_tray: Vec::new(),
             hud: HudManager::default(),
             quitting: Rc::new(Cell::new(false)),
             window: Some(window.window_handle()),
@@ -470,10 +511,15 @@ impl OctoPadApp {
         self.ha_token_input = widgets.ha_token_input;
         self.ha_filter = widgets.ha_filter;
         self._subscriptions = widgets.subscriptions;
+        self._subscriptions
+            .push(cx.observe_window_appearance(window, |app, _window, cx| {
+                if app.snapshot.theme == ThemePref::System {
+                    crate::theme::apply(ThemePref::System, cx);
+                    cx.notify();
+                }
+            }));
         // Filled again from the snapshot when the forms render.
-        self.field_subs.borrow_mut().clear();
-        self.field_inputs.borrow_mut().clear();
-        self.field_textareas.borrow_mut().clear();
+        self.clear_form_fields();
         self.window_title.clear();
         self.prompt_shown = false;
 
@@ -493,6 +539,12 @@ impl OctoPadApp {
         window.on_window_should_close(cx, move |window, cx| {
             quitting.get() || !has_tray || Self::hide_to_tray(&app, window, cx)
         });
+    }
+
+    pub(crate) fn clear_form_fields(&self) {
+        self.field_subs.borrow_mut().clear();
+        self.field_inputs.borrow_mut().clear();
+        self.field_textareas.borrow_mut().clear();
     }
 
     pub(crate) fn send(&self, command: Command) {
@@ -709,7 +761,8 @@ impl OctoPadApp {
             self.prompt_shown = true;
             self.open_prompt(pending, window, cx);
         }
-        for action in self.tray_actions() {
+        let actions = std::mem::take(&mut self.pending_tray);
+        for action in actions.into_iter().chain(self.tray_actions()) {
             match action {
                 TrayAction::Show => {
                     crate::shell::show(window);
@@ -731,7 +784,8 @@ impl OctoPadApp {
 
     /// The tray while no window is open.
     fn poll_closed(&mut self, cx: &mut Context<Self>) {
-        for action in self.tray_actions() {
+        let actions = std::mem::take(&mut self.pending_tray);
+        for action in actions.into_iter().chain(self.tray_actions()) {
             match action {
                 TrayAction::Show => {
                     self.mention_update();
@@ -812,6 +866,9 @@ impl OctoPadApp {
         }
         if self.history.last() != Some(&line) {
             self.history.push(line.clone());
+            if self.history.len() > 100 {
+                self.history.remove(0);
+            }
         }
         self.history_pos = None;
         self.send(Command::SendCommand { line });
@@ -1012,19 +1069,25 @@ impl OctoPadApp {
         }
         // A field keeps what is typed in it while it has the keyboard, so it
         // must not carry over to another key.
-        self.field_subs.borrow_mut().clear();
-        self.field_inputs.borrow_mut().clear();
-        self.field_textareas.borrow_mut().clear();
+        self.clear_form_fields();
         if before.is_some_and(|before| before != button) {
             window.focus(&self.focus, cx);
         }
-        // Open what still needs work.
-        self.open_row = self
-            .snapshot
-            .active_button
-            .actions(self.trigger_tab)
+        // Open what still needs work, or auto-expand the single action so
+        // users can edit immediately without an extra click.
+        let actions = self.snapshot.active_button.actions(self.trigger_tab);
+        self.open_row = actions
             .iter()
             .position(|action| !action.is_ready())
+            .or_else(|| {
+                let real: Vec<usize> = actions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| !a.is_none())
+                    .map(|(i, _)| i)
+                    .collect();
+                (real.len() == 1).then_some(real[0])
+            })
             .map(|index| (self.trigger_tab, index));
     }
 
@@ -1115,6 +1178,7 @@ impl OctoPadApp {
             )
             .child(div().flex_1())
             .child(self.pills(cx))
+            .child(self.cheat_sheet_button(cx))
             .child(self.undo_button(cx))
             .child(self.save_button(cx))
             .child(self.window_lights(window, cx))
@@ -1268,6 +1332,18 @@ impl OctoPadApp {
             .child(button)
     }
 
+    fn cheat_sheet_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        Button::new("header-cheat-sheet")
+            .occlude()
+            .ghost()
+            .icon(IconName::BookOpen)
+            .tooltip("Show Cheat Sheet (Ctrl+/)")
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.toggle_cheat_sheet(cx);
+                cx.notify();
+            }))
+    }
+
     fn undo_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         Button::new("undo")
             .occlude()
@@ -1297,6 +1373,46 @@ impl OctoPadApp {
         }
     }
 
+    fn clickable_pill(
+        &self,
+        id: &'static str,
+        colour: u32,
+        label: &str,
+        tip: &'static str,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> impl IntoElement {
+        let p = self.palette(cx);
+        let tint: Hsla = rgb(colour).into();
+        h_flex()
+            .id(id)
+            .occlude()
+            .cursor_pointer()
+            .gap_1()
+            .items_center()
+            .px_2()
+            .py_1()
+            .rounded_full()
+            .border_1()
+            .border_color(Hsla { a: 0.40, ..tint })
+            .bg(Hsla { a: 0.12, ..tint })
+            .hover(|style| style.bg(Hsla { a: 0.22, ..tint }))
+            .text_xs()
+            .text_color(if colour == p.muted {
+                p.muted()
+            } else {
+                rgb(colour)
+            })
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+            })
+            .on_click(cx.listener(move |app, _, _, cx| {
+                on_click(app, cx);
+            }))
+            .child(div().size(px(6.)).rounded_full().bg(tint))
+            .child(label.to_string())
+    }
+
     fn pills(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(cx);
         let snapshot = &self.snapshot;
@@ -1307,15 +1423,27 @@ impl OctoPadApp {
         h_flex()
             .gap_2()
             .items_center()
-            .child(pill(
-                &p,
+            .child(self.clickable_pill(
+                "pill-usb",
                 if usb { p.ok } else { p.muted },
                 &format!("USB {}", if usb { "Connected" } else { "Off" }),
+                "Open Pad connection settings",
+                cx,
+                |app, cx| {
+                    app.settings_tab = SettingsTab::Pad;
+                    app.go(Page::Settings, cx);
+                },
             ))
-            .child(pill(
-                &p,
+            .child(self.clickable_pill(
+                "pill-bt",
                 if ble { p.ok } else { p.muted },
                 &format!("BT {}", if ble { "Connected" } else { "Off" }),
+                "Open Bluetooth & connection settings",
+                cx,
+                |app, cx| {
+                    app.settings_tab = SettingsTab::Pad;
+                    app.go(Page::Settings, cx);
+                },
             ))
             .child({
                 let (health, text) = crate::tray::ha_label(&snapshot.ha);
@@ -1325,20 +1453,46 @@ impl OctoPadApp {
                     crate::tray::HaHealth::Disconnected => p.err,
                     crate::tray::HaHealth::NotConfigured => p.muted,
                 };
-                pill(&p, colour, text)
+                self.clickable_pill(
+                    "pill-ha",
+                    colour,
+                    text,
+                    "Open Home Assistant integration",
+                    cx,
+                    |app, cx| {
+                        app.integrations_tab = IntegrationsTab::HomeAssistant;
+                        app.go(Page::Integrations, cx);
+                    },
+                )
             })
             .when(snapshot.device.active_host.is_some(), |row| {
                 let host = snapshot.device.active_host.unwrap_or(0);
-                row.child(pill(&p, p.accent, &format!("Host {host}")))
+                row.child(self.clickable_pill(
+                    "pill-host",
+                    p.accent,
+                    &format!("Host {host}"),
+                    "Open Host keymap settings",
+                    cx,
+                    |app, cx| {
+                        app.settings_tab = SettingsTab::Pad;
+                        app.go(Page::Settings, cx);
+                    },
+                ))
             })
-            .child(pill(
-                &p,
+            .child(self.clickable_pill(
+                "pill-link",
                 if policy == octopad_core::InputLinkPolicy::Auto {
                     p.muted
                 } else {
                     p.accent
                 },
                 &format!("Input: {}", title_case(policy.as_str())),
+                "Choose Auto, Wired, or Bluetooth input",
+                cx,
+                |app, cx| {
+                    app.settings_tab = SettingsTab::Pad;
+                    app.go(Page::Settings, cx);
+                },
             ))
     }
 
@@ -1349,7 +1503,16 @@ impl OctoPadApp {
         let pending = self.snapshot.updates.pending_count();
         let menu = SidebarMenu::new().children(PAGES.map(|(page, label, icon)| {
             let item = SidebarMenuItem::new(label)
-                .icon(icon)
+                .icon(match icon {
+                    NavIcon::Dashboard => gpui_kit::component::Icon::new(
+                        gpui_kit::component::IconName::LayoutDashboard,
+                    ),
+                    NavIcon::Presets => gpui_kit::component::Icon::new(IconName::Sparkles),
+                    NavIcon::Integrations => gpui_kit::component::Icon::new(IconName::Plug),
+                    NavIcon::Settings => {
+                        gpui_kit::component::Icon::new(gpui_kit::component::IconName::Settings)
+                    }
+                })
                 .active(self.page == page);
             // A badge on Settings (Updates is in it) while something can be installed, in the
             // accent colour so it stands out from the other entries.
@@ -1375,32 +1538,96 @@ impl OctoPadApp {
                 app.go(page, cx);
             }))
         }));
+        let is_dark = p.dark;
         Sidebar::<SidebarMenu>::new("nav")
-            .w(px(if collapsed { 48. } else { 200. }))
+            .w(px(if collapsed { 48. } else { 212. }))
             .collapsed(collapsed)
             .rounded_bl(radii.bottom_left)
             .child(menu)
-            .footer(
-                SidebarFooter::new().child(div().px_2().text_xs().text_color(p.muted()).child(
-                    if collapsed {
-                        String::new()
-                    } else {
-                        format!(
-                            "v{}  •  core {}",
-                            self.snapshot.app_version,
-                            octopad_core::API_VERSION
-                        )
-                    },
-                )),
-            )
+            .footer(SidebarFooter::new().child(if collapsed {
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new("sb-theme-collapsed")
+                            .ghost()
+                            .xsmall()
+                            .icon(if is_dark {
+                                IconName::Sun
+                            } else {
+                                IconName::Moon
+                            })
+                            .tooltip("Switch Light / Dark theme")
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                let next = if is_dark {
+                                    ThemePref::Light
+                                } else {
+                                    ThemePref::Dark
+                                };
+                                app.send(Command::SetTheme { theme: next });
+                                crate::theme::apply(next, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            } else {
+                h_flex()
+                    .w_full()
+                    .px_2()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.muted())
+                            .child(format!("v{}", self.snapshot.app_version)),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("sb-theme")
+                            .ghost()
+                            .xsmall()
+                            .icon(if is_dark {
+                                IconName::Sun
+                            } else {
+                                IconName::Moon
+                            })
+                            .tooltip(if is_dark {
+                                "Switch to Light mode"
+                            } else {
+                                "Switch to Dark mode"
+                            })
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                let next = if is_dark {
+                                    ThemePref::Light
+                                } else {
+                                    ThemePref::Dark
+                                };
+                                app.send(Command::SetTheme { theme: next });
+                                crate::theme::apply(next, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }))
     }
 }
 
+#[derive(Clone, Copy)]
+enum NavIcon {
+    Dashboard,
+    Presets,
+    Integrations,
+    Settings,
+}
+
 /// The pages in the order of the sidebar and of Ctrl+1, Ctrl+2, ...
-const PAGES: [(Page, &str, IconName); 3] = [
-    (Page::Buttons, "Buttons", IconName::LayoutDashboard),
-    (Page::Profiles, "Profiles", IconName::Folder),
-    (Page::Settings, "Settings", IconName::Settings),
+const PAGES: [(Page, &str, NavIcon); 4] = [
+    (Page::Buttons, "Buttons", NavIcon::Dashboard),
+    (Page::Profiles, "Presets & Ideas", NavIcon::Presets),
+    (Page::Integrations, "Integrations", NavIcon::Integrations),
+    (Page::Settings, "Settings", NavIcon::Settings),
 ];
 
 fn page_for_digit(key: &str) -> Option<Page> {
@@ -1528,6 +1755,9 @@ impl Render for OctoPadApp {
                                     Page::Profiles => {
                                         self.page_profiles(window, cx).into_any_element()
                                     }
+                                    Page::Integrations => {
+                                        self.page_integrations(window, cx).into_any_element()
+                                    }
                                     Page::Settings => {
                                         self.page_settings(window, cx).into_any_element()
                                     }
@@ -1541,6 +1771,49 @@ impl Render for OctoPadApp {
                         ),
                     ),
             )
+            .when(self.snapshot.dirty, |root| {
+                root.child(
+                    h_flex()
+                        .w_full()
+                        .flex_none()
+                        .px_4()
+                        .py_2()
+                        .gap_3()
+                        .items_center()
+                        .bg(p.panel())
+                        .border_t_1()
+                        .border_color(p.border())
+                        .child(pill(&p, p.warn, "Unsaved changes"))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.muted())
+                                .child("Save to apply and sync your latest edits to the pad."),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("bar-undo")
+                                .small()
+                                .outline()
+                                .disabled(!self.snapshot.can_undo)
+                                .label("Undo")
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.send(Command::Undo);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("bar-save")
+                                .small()
+                                .primary()
+                                .label("Save & Sync")
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.send(Command::Save);
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
     }
 }
 
@@ -1563,8 +1836,11 @@ mod tests {
     #[::core::prelude::v1::test]
     fn the_digits_open_the_pages_in_sidebar_order() {
         assert_eq!(page_for_digit("1"), Some(Page::Buttons));
+        assert_eq!(page_for_digit("2"), Some(Page::Profiles));
+        assert_eq!(page_for_digit("3"), Some(Page::Integrations));
+        assert_eq!(page_for_digit("4"), Some(Page::Settings));
         assert_eq!(page_for_digit("0"), None);
-        assert_eq!(page_for_digit("9"), None);
+        assert_eq!(page_for_digit("5"), None);
         assert_eq!(page_for_digit("s"), None);
     }
 }

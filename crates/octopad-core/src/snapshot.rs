@@ -348,6 +348,9 @@ pub struct Snapshot {
     pub theme: ThemePref,
     /// The editor's layer tab follows the layer the pad is on.
     pub follow_pad: bool,
+    /// Whether the user dismissed the first-run welcome card.
+    #[serde(default)]
+    pub welcome_dismissed: bool,
     /// Presses select keys instead of running them.
     pub pick_mode: bool,
     /// Machine-local on-screen HUD settings (stored in `ui.json`).
@@ -389,6 +392,7 @@ impl Default for Snapshot {
             updates: UpdateState::default(),
             theme: ThemePref::default(),
             follow_pad: true,
+            welcome_dismissed: false,
             pick_mode: false,
             hud: HudSettings::default(),
             last_press: None,

@@ -918,6 +918,19 @@ fn close_handle(handle: AnyWindowHandle, cx: &mut App) {
 }
 
 impl HudManager {
+    pub(crate) fn is_active(&self) -> bool {
+        let gpui_active =
+            self.osd.is_some() || self.osd_opening || self.cheat.is_some() || self.cheat_opening;
+        #[cfg(target_os = "linux")]
+        {
+            gpui_active || self.gtk_hud.as_ref().is_some_and(|g| g.is_active())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            gpui_active
+        }
+    }
+
     pub(crate) fn poll(&mut self) {
         #[cfg(target_os = "linux")]
         if let Some(gtk_hud) = self.gtk_hud.as_mut() {

@@ -269,6 +269,12 @@ pub(in crate::core) fn handle(state: &mut AppState, command: Command) -> Vec<Eve
             }
             state.follow_pad_mode();
         }
+        Command::SetWelcomeDismissed { dismissed } => {
+            state.welcome_dismissed = dismissed;
+            if let Err(error) = storage::save_welcome_dismissed(&state.paths, dismissed) {
+                events.push(Event::failed(error.to_string()));
+            }
+        }
         _ => unreachable!("apply() routes only this group here"),
     }
     events
