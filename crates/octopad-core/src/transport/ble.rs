@@ -28,7 +28,7 @@ pub const LEGACY_NOTIFY: Uuid = uuid!("6e400003-b5a3-f393-e0a9-e50e24dcca9e");
 pub const DEFAULT_NAME: &str = "OctoPad";
 const SCAN_TIME: Duration = Duration::from_secs(10);
 const RECONNECT_START: Duration = Duration::from_secs(3);
-const RECONNECT_MAX: Duration = Duration::from_secs(15);
+const RECONNECT_MAX: Duration = Duration::from_secs(60);
 
 /// True for an advertisement of the pad: its service UUID, or (adapters that
 /// hide UUIDs) the default name.
@@ -232,6 +232,7 @@ async fn run(
 ) {
     let mut delay = RECONNECT_START;
     let mut released = false;
+    let mut manager: Option<Manager> = None;
     loop {
         if released {
             match commands.recv().await {
@@ -242,7 +243,7 @@ async fn run(
             }
             continue;
         }
-        match session(&events, &mut commands, &initial, &pad_id_file).await {
+        match session(&mut manager, &events, &mut commands, &initial, &pad_id_file).await {
             Ok(End::Stop) => return,
             Ok(End::Release) => released = true,
             Ok(End::Dropped) => {
@@ -285,21 +286,27 @@ enum End {
 }
 
 async fn session(
+    manager: &mut Option<Manager>,
     events: &Sender<BleEvent>,
     commands: &mut CommandRx,
     initial: &Arc<Mutex<Vec<String>>>,
     pad_id_file: &std::path::Path,
 ) -> Result<End, String> {
-    let manager = Manager::new()
-        .await
-        .map_err(|e| format!("bluetooth: {e}"))?;
-    let adapter = manager
-        .adapters()
-        .await
-        .map_err(|e| format!("bluetooth: {e}"))?
-        .into_iter()
-        .next()
-        .ok_or("no Bluetooth adapter")?;
+    if manager.is_none() {
+        *manager = Some(
+            Manager::new()
+                .await
+                .map_err(|e| format!("bluetooth: {e}"))?,
+        );
+    }
+    let adapters = match manager.as_ref().unwrap().adapters().await {
+        Ok(list) => list,
+        Err(e) => {
+            *manager = None;
+            return Err(format!("bluetooth: {e}"));
+        }
+    };
+    let adapter = adapters.into_iter().next().ok_or("no Bluetooth adapter")?;
 
     // Scanning and the connect/discover dance can take a while; a stop or a
     // release must not wait for them.
@@ -310,6 +317,7 @@ async fn session(
         let mut picked = None;
         let mut all = std::collections::BTreeSet::new();
         let mut last_error = String::from("connect: not connected");
+        let mut connect_failures = 0u8;
         for attempt in 0..6 {
             if attempt > 0 {
                 let _ = peripheral.disconnect().await;
@@ -317,8 +325,13 @@ async fn session(
             }
             if let Err(e) = peripheral.connect().await {
                 last_error = format!("connect: {e}");
+                connect_failures += 1;
+                if connect_failures >= 2 {
+                    break;
+                }
                 continue;
             }
+            connect_failures = 0;
             if let Err(e) = peripheral.discover_services().await {
                 last_error = format!("services: {e}");
                 continue;
