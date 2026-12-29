@@ -4,10 +4,11 @@
 //! `SetAction` that replaces the whole action. The only state kept here is
 //! widget state: one text input per (trigger, row, field).
 
+use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use octopad_core::config::{MEDIA_KEYS, SYSTEM_ACTION_PRESETS};
 use octopad_core::ha::service_fields::{self, FieldType, ServiceField};
@@ -17,7 +18,7 @@ use octopad_core::{Action, Command, Level, Trigger};
 use serde_json::{Value, json};
 
 use crate::app::{OctoPadApp, WhenExt};
-use crate::pages::Page;
+use crate::pages::{Page, segmented_control, soft_chip};
 use crate::theme::Palette;
 
 const MODIFIERS: [(&str, &str); 4] = [
@@ -323,20 +324,60 @@ impl OctoPadApp {
         cx: &mut Context<Self>,
         edit: impl Fn(&mut Action) -> bool + 'static,
     ) -> AnyElement {
+        let p = self.palette(cx);
         let (trigger, index) = at;
-        let chip =
-            Button::new(id)
-                .xsmall()
-                .label(label)
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.edit_action(trigger, index, &edit);
-                    cx.notify();
-                }));
-        if active {
-            chip.primary().into_any_element()
-        } else {
-            chip.outline().into_any_element()
-        }
+        soft_chip(
+            id,
+            label,
+            active,
+            false,
+            &p,
+            cx.listener(move |app, _, _, cx| {
+                app.edit_action(trigger, index, &edit);
+                cx.notify();
+            }),
+        )
+    }
+
+    fn chip_flex(
+        &self,
+        id: String,
+        label: impl Into<SharedString>,
+        active: bool,
+        at: (Trigger, usize),
+        cx: &mut Context<Self>,
+        edit: impl Fn(&mut Action) -> bool + 'static,
+    ) -> AnyElement {
+        let p = self.palette(cx);
+        let (trigger, index) = at;
+        soft_chip(
+            id,
+            label,
+            active,
+            true,
+            &p,
+            cx.listener(move |app, _, _, cx| {
+                app.edit_action(trigger, index, &edit);
+                cx.notify();
+            }),
+        )
+    }
+
+    fn inline_row(
+        &self,
+        label: impl Into<SharedString>,
+        control: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette(cx);
+        h_flex()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .child(div().text_xs().text_color(p.muted()).child(label.into()))
+            .child(div().flex_1())
+            .child(control)
+            .into_any_element()
     }
 
     fn text_field(
@@ -538,21 +579,20 @@ impl OctoPadApp {
         let domain_chip = |name: Option<&str>, cx: &mut Context<Self>| {
             let on = self.ha_domain.as_deref() == name;
             let owned = name.map(str::to_string);
-            let chip = Button::new(id(&format!("domain-{}", name.unwrap_or("all"))))
-                .xsmall()
-                .label(name.unwrap_or("All").to_string())
-                .on_click(cx.listener(move |app, _, _, cx| {
+            soft_chip(
+                id(&format!("domain-{}", name.unwrap_or("all"))),
+                name.unwrap_or("All").to_string(),
+                on,
+                false,
+                &p,
+                cx.listener(move |app, _, _, cx| {
                     app.ha_domain = owned.clone();
                     cx.notify();
-                }));
-            if on {
-                chip.primary().into_any_element()
-            } else {
-                chip.outline().into_any_element()
-            }
+                }),
+            )
         };
         let chips = h_flex()
-            .gap_1()
+            .gap_1p5()
             .flex_wrap()
             .child(domain_chip(None, cx))
             .children(
@@ -567,8 +607,9 @@ impl OctoPadApp {
             format!("{total} entities")
         };
         let reload = Button::new(id("reload"))
-            .link()
+            .ghost()
             .xsmall()
+            .icon(AssetIcon::RefreshCw)
             .label("Reload entities")
             .on_click(cx.listener(|app, _, _, cx| {
                 app.send(Command::ReloadEntities { force: true });
@@ -618,28 +659,34 @@ impl OctoPadApp {
                 .unwrap_or_default();
             match field.kind {
                 FieldType::Bool => {
-                    let row =
-                        h_flex()
-                            .gap_1()
-                            .flex_wrap()
-                            .children(["true", "false"].into_iter().map(|opt| {
-                                let active = display_val == opt;
-                                let bool_val = opt == "true";
-                                self.chip(
-                                    id(&format!("data-{}-{opt}", field.key)),
-                                    opt,
-                                    active,
-                                    (trigger, index),
-                                    cx,
-                                    move |action| {
-                                        let next =
-                                            if active { None } else { Some(json!(bool_val)) };
-                                        service_fields::set_data(action, field.key, next);
-                                        true
-                                    },
-                                )
-                            }));
-                    param_rows.push(self.field_row(label, row, cx));
+                    let entity = cx.entity();
+                    let seg = segmented_control(
+                        id(&format!("data-{}", field.key)),
+                        vec![
+                            ("True".to_string(), display_val == "true", None),
+                            ("False".to_string(), display_val == "false", None),
+                        ],
+                        false,
+                        &p,
+                        move |idx, _, cx| {
+                            let bool_val = idx == 0;
+                            let was_active = (bool_val && display_val == "true")
+                                || (!bool_val && display_val == "false");
+                            entity.update(cx, |app, cx| {
+                                app.edit_action(trigger, index, |action| {
+                                    let next = if was_active {
+                                        None
+                                    } else {
+                                        Some(json!(bool_val))
+                                    };
+                                    service_fields::set_data(action, field.key, next);
+                                    true
+                                });
+                                cx.notify();
+                            });
+                        },
+                    );
+                    param_rows.push(self.inline_row(label, seg, cx));
                 }
                 FieldType::Choice(choices) => {
                     let row = h_flex()
@@ -748,12 +795,17 @@ impl OctoPadApp {
     /// Show or hide the fields most people never need.
     fn advanced_toggle(&self, id: String, cx: &mut Context<Self>) -> impl IntoElement {
         Button::new(id)
-            .link()
+            .ghost()
             .xsmall()
+            .icon(if self.advanced {
+                IconName::ChevronUp
+            } else {
+                IconName::ChevronDown
+            })
             .label(if self.advanced {
                 "Less options"
             } else {
-                "More options…"
+                "More options"
             })
             .on_click(cx.listener(|app, _, _, cx| {
                 app.advanced = !app.advanced;
@@ -976,37 +1028,28 @@ impl OctoPadApp {
                             true
                         },
                     ));
-                let shortcuts = h_flex()
-                    .gap_1()
-                    .flex_wrap()
-                    .child(self.chip(
-                        id("ctrl-v"),
-                        "Ctrl+V (standard)",
-                        !ctrl_shift_v,
-                        (trigger, index),
-                        cx,
-                        |action| {
-                            action
-                                .fields
-                                .insert("pasteShortcut".into(), json!("ctrl_v"));
-                            true
-                        },
-                    ))
-                    .child(self.chip(
-                        id("ctrl-shift-v"),
-                        "Ctrl+Shift+V (terminal)",
-                        ctrl_shift_v,
-                        (trigger, index),
-                        cx,
-                        |action| {
-                            action
-                                .fields
-                                .insert("pasteShortcut".into(), json!("ctrl_shift_v"));
-                            true
-                        },
-                    ));
+                let entity = cx.entity();
+                let shortcuts = segmented_control(
+                    id("paste-shortcut"),
+                    vec![
+                        ("Ctrl+V".to_string(), !ctrl_shift_v, None),
+                        ("Ctrl+Shift+V".to_string(), ctrl_shift_v, None),
+                    ],
+                    true,
+                    &p,
+                    move |idx, _, cx| {
+                        let val = if idx == 1 { "ctrl_shift_v" } else { "ctrl_v" };
+                        entity.update(cx, |app, cx| {
+                            app.edit_action(trigger, index, |action| {
+                                action.fields.insert("pasteShortcut".into(), json!(val));
+                                true
+                            });
+                            cx.notify();
+                        });
+                    },
+                );
                 v_flex()
-                    .gap_2()
+                    .gap_2p5()
                     .child(self.field_row("Text to paste", text, cx))
                     .child(toggles)
                     .child(h_flex().child(self.advanced_toggle(id("advanced"), cx)))
@@ -1117,8 +1160,9 @@ impl OctoPadApp {
                     format!("{total} applications")
                 };
                 let rescan = Button::new(id("rescan"))
-                    .link()
+                    .ghost()
                     .xsmall()
+                    .icon(AssetIcon::RefreshCw)
                     .label("Rescan Start Menu")
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.send(Command::RescanApps);
@@ -1134,36 +1178,30 @@ impl OctoPadApp {
                 } else {
                     "Prefers windows on your cursor's monitor where supported (falls back to launch on strict Wayland)."
                 };
-                let behavior = h_flex()
-                    .gap_1()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .id(id("focus-existing-wrap"))
-                            .tooltip(move |window, cx| Tooltip::new(focus_tip).build(window, cx))
-                            .child(self.chip(
-                                id("focus-existing"),
-                                "Focus existing window",
-                                focus_if_running,
-                                (trigger, index),
-                                cx,
-                                |action| {
-                                    action.fields.insert("focusIfRunning".into(), json!(true));
-                                    true
-                                },
-                            )),
-                    )
-                    .child(self.chip(
-                        id("always-new"),
-                        "Always launch new",
-                        !focus_if_running,
-                        (trigger, index),
-                        cx,
-                        |action| {
-                            action.fields.insert("focusIfRunning".into(), json!(false));
-                            true
-                        },
-                    ));
+                let entity = cx.entity();
+                let behavior = segmented_control(
+                    id("launch-mode"),
+                    vec![
+                        (
+                            "Focus existing".to_string(),
+                            focus_if_running,
+                            Some(focus_tip.to_string()),
+                        ),
+                        ("Always new".to_string(), !focus_if_running, None),
+                    ],
+                    true,
+                    &p,
+                    move |idx, _, cx| {
+                        let focus = idx == 0;
+                        entity.update(cx, |app, cx| {
+                            app.edit_action(trigger, index, |action| {
+                                action.fields.insert("focusIfRunning".into(), json!(focus));
+                                true
+                            });
+                            cx.notify();
+                        });
+                    },
+                );
                 v_flex()
                     .gap_2()
                     .child(self.field_row(
@@ -1264,8 +1302,9 @@ impl OctoPadApp {
                         .into_any_element()
                     }));
                 let refresh = Button::new(id("refresh"))
-                    .link()
+                    .ghost()
                     .xsmall()
+                    .icon(AssetIcon::RefreshCw)
                     .label("Refresh device list")
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.send(Command::RefreshAudioOutputs);
@@ -1385,8 +1424,9 @@ impl OctoPadApp {
 
                 let loading = self.snapshot.monitors_loading;
                 let refresh = Button::new(id("refresh-monitors"))
-                    .link()
+                    .ghost()
                     .xsmall()
+                    .icon(AssetIcon::RefreshCw)
                     .disabled(loading)
                     .label(if loading {
                         "Scanning monitors…"
@@ -1459,82 +1499,79 @@ impl OctoPadApp {
                     }));
 
                 let feature = MonitorFeature::parse(action.str_field("feature"));
-                let feature_chips = h_flex()
-                    .gap_1()
-                    .child(self.chip(
-                        id("feat-bright"),
-                        "Brightness",
-                        feature == MonitorFeature::Brightness,
-                        (trigger, index),
-                        cx,
-                        |action| {
-                            action.fields.insert("feature".into(), json!("brightness"));
-                            true
-                        },
-                    ))
-                    .child(self.chip(
-                        id("feat-contrast"),
-                        "Contrast",
-                        feature == MonitorFeature::Contrast,
-                        (trigger, index),
-                        cx,
-                        |action| {
-                            action.fields.insert("feature".into(), json!("contrast"));
-                            true
-                        },
-                    ));
+                let entity_feat = cx.entity();
+                let feature_seg = segmented_control(
+                    id("mb-feature"),
+                    vec![
+                        (
+                            "Brightness".to_string(),
+                            feature == MonitorFeature::Brightness,
+                            None,
+                        ),
+                        (
+                            "Contrast".to_string(),
+                            feature == MonitorFeature::Contrast,
+                            None,
+                        ),
+                    ],
+                    false,
+                    &p,
+                    move |idx, _, cx| {
+                        let feat = if idx == 1 { "contrast" } else { "brightness" };
+                        entity_feat.update(cx, |app, cx| {
+                            app.edit_action(trigger, index, |action| {
+                                action.fields.insert("feature".into(), json!(feat));
+                                true
+                            });
+                            cx.notify();
+                        });
+                    },
+                );
 
                 let mode = action.str_field("mode").to_string();
-                let mode_chips = h_flex()
-                    .gap_1()
-                    .flex_wrap()
-                    .child(self.chip(
-                        id("mode-step"),
-                        "Step (+ / -)",
-                        mode == "step",
-                        (trigger, index),
-                        cx,
-                        |action| {
-                            action.fields.insert("mode".into(), json!("step"));
-                            if action.fields.get("delta").is_none() {
-                                action.fields.insert("delta".into(), json!(10));
-                            }
-                            true
-                        },
-                    ))
-                    .child(self.chip(
-                        id("mode-set"),
-                        "Set exact",
-                        mode == "set",
-                        (trigger, index),
-                        cx,
-                        |action| {
-                            action.fields.insert("mode".into(), json!("set"));
-                            if action.fields.get("value").is_none() {
-                                action.fields.insert("value".into(), json!(80));
-                            }
-                            true
-                        },
-                    ))
-                    .child(self.chip(
-                        id("mode-cycle"),
-                        "Toggle presets",
-                        mode == "cycle",
-                        (trigger, index),
-                        cx,
-                        |action| {
-                            action.fields.insert("mode".into(), json!("cycle"));
-                            if action.fields.get("presets").is_none() {
-                                action.fields.insert("presets".into(), json!([20, 80]));
-                            }
-                            true
-                        },
-                    ));
+                let entity_mode = cx.entity();
+                let mode_seg = segmented_control(
+                    id("mb-mode"),
+                    vec![
+                        ("Step (+/-)".to_string(), mode == "step", None),
+                        ("Set exact".to_string(), mode == "set", None),
+                        ("Toggle".to_string(), mode == "cycle", None),
+                    ],
+                    true,
+                    &p,
+                    move |idx, _, cx| {
+                        let next_mode = match idx {
+                            0 => "step",
+                            1 => "set",
+                            _ => "cycle",
+                        };
+                        entity_mode.update(cx, |app, cx| {
+                            app.edit_action(trigger, index, |action| {
+                                action.fields.insert("mode".into(), json!(next_mode));
+                                match next_mode {
+                                    "step" if action.fields.get("delta").is_none() => {
+                                        action.fields.insert("delta".into(), json!(10));
+                                    }
+                                    "set" if action.fields.get("value").is_none() => {
+                                        action.fields.insert("value".into(), json!(80));
+                                    }
+                                    "cycle" if action.fields.get("presets").is_none() => {
+                                        action.fields.insert("presets".into(), json!([20, 80]));
+                                    }
+                                    _ => {}
+                                }
+                                true
+                            });
+                            cx.notify();
+                        });
+                    },
+                );
 
                 let loading = self.snapshot.monitors_loading;
                 let refresh = Button::new(id("refresh-monitors-b"))
-                    .link()
+                    .ghost()
                     .xsmall()
+                    .icon(AssetIcon::RefreshCw)
                     .disabled(loading)
                     .tooltip("Works on external monitors with DDC/CI enabled (not built-in laptop screens).")
                     .label(if loading {
@@ -1548,9 +1585,9 @@ impl OctoPadApp {
                     }));
 
                 let mut form = v_flex()
-                    .gap_2()
-                    .child(self.field_row("Control", feature_chips, cx))
-                    .child(self.field_row("Mode", mode_chips, cx));
+                    .gap_2p5()
+                    .child(self.inline_row("Control", feature_seg, cx))
+                    .child(self.field_row("Mode", mode_seg, cx));
 
                 let mut custom_row: Option<AnyElement> = None;
                 match mode.as_str() {
@@ -1560,14 +1597,14 @@ impl OctoPadApp {
                             .get("delta")
                             .and_then(Value::as_i64)
                             .unwrap_or(0);
-                        let quick = h_flex().gap_1().flex_wrap().children(
+                        let quick = h_flex().w_full().gap_1().children(
                             [-20i64, -10, -5, 5, 10, 20].into_iter().map(|d| {
                                 let label = if d > 0 {
                                     format!("+{d}%")
                                 } else {
                                     format!("{d}%")
                                 };
-                                self.chip(
+                                self.chip_flex(
                                     id(&format!("step-{d}")),
                                     label,
                                     cur_delta == d,
@@ -1578,7 +1615,6 @@ impl OctoPadApp {
                                         true
                                     },
                                 )
-                                .into_any_element()
                             }),
                         );
                         let delta_str = if cur_delta == 0 {
@@ -1610,9 +1646,9 @@ impl OctoPadApp {
                     }
                     "set" => {
                         let cur_val = action.fields.get("value").and_then(Value::as_i64);
-                        let quick = h_flex().gap_1().flex_wrap().children(
+                        let quick = h_flex().w_full().gap_1().children(
                             [0i64, 25, 50, 75, 100].into_iter().map(|v| {
-                                self.chip(
+                                self.chip_flex(
                                     id(&format!("set-{v}")),
                                     format!("{v}%"),
                                     cur_val == Some(v),
@@ -1623,7 +1659,6 @@ impl OctoPadApp {
                                         true
                                     },
                                 )
-                                .into_any_element()
                             }),
                         );
                         let val_str = cur_val.map(|v| v.to_string()).unwrap_or_default();
@@ -1772,34 +1807,31 @@ impl OctoPadApp {
                     .as_str()
                     .is_some_and(|t| t.eq_ignore_ascii_case("next"));
                 let slot = target.as_i64();
-                h_flex()
-                    .gap_1()
-                    .child(self.chip(
-                        id("next"),
-                        "Next host",
-                        is_next,
-                        (trigger, index),
-                        cx,
-                        |action| {
-                            action.fields.insert("host".into(), json!("next"));
-                            true
-                        },
-                    ))
-                    .children((0..2).map(|n| {
-                        self.chip(
-                            id(&format!("h{n}")),
-                            format!("Host {}", n + 1),
-                            slot == Some(n),
-                            (trigger, index),
-                            cx,
-                            move |action| {
-                                action.fields.insert("host".into(), json!(n));
+                let entity = cx.entity();
+                segmented_control(
+                    id("host-target"),
+                    vec![
+                        ("Next host".to_string(), is_next, None),
+                        ("Host 1".to_string(), slot == Some(0), None),
+                        ("Host 2".to_string(), slot == Some(1), None),
+                    ],
+                    true,
+                    &p,
+                    move |idx, _, cx| {
+                        let val = match idx {
+                            0 => json!("next"),
+                            1 => json!(0),
+                            _ => json!(1),
+                        };
+                        entity.update(cx, |app, cx| {
+                            app.edit_action(trigger, index, |action| {
+                                action.fields.insert("host".into(), val.clone());
                                 true
-                            },
-                        )
-                        .into_any_element()
-                    }))
-                    .into_any_element()
+                            });
+                            cx.notify();
+                        });
+                    },
+                )
             }
             "mode_toggle" => note(
                 &p,
@@ -1828,23 +1860,26 @@ impl OctoPadApp {
                     "" => "POST".to_string(),
                     m => m.to_ascii_uppercase(),
                 };
-                let method_chips = h_flex().gap_1().flex_wrap().children(
-                    ["POST", "GET", "PUT", "PATCH", "DELETE"]
-                        .into_iter()
-                        .map(|m| {
-                            self.chip(
-                                id(&format!("http-{m}")),
-                                m,
-                                method == m,
-                                (trigger, index),
-                                cx,
-                                move |action| {
-                                    action.fields.insert("method".into(), json!(m));
-                                    true
-                                },
-                            )
-                            .into_any_element()
-                        }),
+                const HTTP_METHODS: [&str; 5] = ["POST", "GET", "PUT", "PATCH", "DELETE"];
+                let entity_m = cx.entity();
+                let method_seg = segmented_control(
+                    id("http-method"),
+                    HTTP_METHODS
+                        .iter()
+                        .map(|m| ((*m).to_string(), method == *m, None))
+                        .collect(),
+                    true,
+                    &p,
+                    move |idx, _, cx| {
+                        let m = HTTP_METHODS[idx];
+                        entity_m.update(cx, |app, cx| {
+                            app.edit_action(trigger, index, |action| {
+                                action.fields.insert("method".into(), json!(m));
+                                true
+                            });
+                            cx.notify();
+                        });
+                    },
                 );
                 let url_raw = action.str_field("url");
                 let url_err = if url_raw.trim().is_empty() {
@@ -1882,37 +1917,33 @@ impl OctoPadApp {
                 };
 
                 let mut form = v_flex()
-                    .gap_2()
-                    .child(self.field_row("Method", method_chips, cx))
+                    .gap_2p5()
+                    .child(self.field_row("Method", method_seg, cx))
                     .child(self.field_row("URL", url_input, cx));
                 if let Some(err) = url_err {
                     form = form.child(div().text_xs().text_color(p.color(p.warn)).child(err));
                 }
                 if sends_body {
-                    let fmt_chips = h_flex()
-                        .gap_1()
-                        .child(self.chip(
-                            id("fmt-json"),
-                            "JSON",
-                            body_format == "json",
-                            (trigger, index),
-                            cx,
-                            |action| {
-                                action.fields.insert("bodyFormat".into(), json!("json"));
-                                true
-                            },
-                        ))
-                        .child(self.chip(
-                            id("fmt-text"),
-                            "Plain text",
-                            body_format == "text",
-                            (trigger, index),
-                            cx,
-                            |action| {
-                                action.fields.insert("bodyFormat".into(), json!("text"));
-                                true
-                            },
-                        ));
+                    let entity_fmt = cx.entity();
+                    let fmt_seg = segmented_control(
+                        id("http-fmt"),
+                        vec![
+                            ("JSON".to_string(), body_format == "json", None),
+                            ("Plain text".to_string(), body_format == "text", None),
+                        ],
+                        false,
+                        &p,
+                        move |idx, _, cx| {
+                            let fmt = if idx == 1 { "text" } else { "json" };
+                            entity_fmt.update(cx, |app, cx| {
+                                app.edit_action(trigger, index, |action| {
+                                    action.fields.insert("bodyFormat".into(), json!(fmt));
+                                    true
+                                });
+                                cx.notify();
+                            });
+                        },
+                    );
                     let body_input = self.custom_textarea(
                         (trigger, index),
                         "body",
@@ -1922,7 +1953,7 @@ impl OctoPadApp {
                         cx,
                     );
                     form = form
-                        .child(self.field_row("Body format", fmt_chips, cx))
+                        .child(self.inline_row("Body format", fmt_seg, cx))
                         .child(self.field_row("Body (optional)", body_input, cx));
                     if let Some(err) = json_err {
                         form = form.child(div().text_xs().text_color(p.color(p.warn)).child(err));

@@ -95,6 +95,118 @@ pub(crate) fn muted_text(p: &Palette, text: impl Into<SharedString>) -> impl Int
     div().text_xs().text_color(p.muted()).child(text.into())
 }
 
+/// Soft-tinted selectable chip: avoids solid neon-purple blobs while keeping
+/// active selections unmistakably crisp in both light and dark modes.
+pub(crate) fn soft_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    full_flex: bool,
+    p: &Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let accent_hsla: Hsla = p.accent().into();
+    let (bg, border, text) = if active {
+        (
+            Hsla {
+                a: if p.dark { 0.18 } else { 0.11 },
+                ..accent_hsla
+            },
+            Hsla {
+                a: if p.dark { 0.55 } else { 0.45 },
+                ..accent_hsla
+            },
+            if p.dark { rgb(0xc4b8ff) } else { rgb(0x4f42d4) },
+        )
+    } else {
+        (
+            if p.dark {
+                rgb(0x202532).into()
+            } else {
+                rgb(0xf6f8fc).into()
+            },
+            p.border().into(),
+            p.text(),
+        )
+    };
+    let hover_bg: Rgba = if p.dark { rgb(0x282f40) } else { rgb(0xebeff7) };
+    div()
+        .id(id)
+        .cursor_pointer()
+        .when(full_flex, |d| d.flex_1().min_w_0())
+        .rounded_lg()
+        .px_2p5()
+        .py_1()
+        .text_xs()
+        .text_color(text)
+        .when(active, |d| d.font_weight(FontWeight::MEDIUM))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .when(!active, |d| d.hover(move |s| s.bg(hover_bg)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(on_click)
+        .child(label.into())
+        .into_any_element()
+}
+
+/// Neutral segmented tray for mutually exclusive options (macOS / Linear style).
+pub(crate) fn segmented_control(
+    id_prefix: String,
+    options: Vec<(String, bool, Option<String>)>,
+    full_width: bool,
+    p: &Palette,
+    on_pick: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let on_pick = std::rc::Rc::new(on_pick);
+    let tray_bg = if p.dark { rgb(0x11141b) } else { rgb(0xe8ecf4) };
+    let active_bg = if p.dark { rgb(0x2b3142) } else { rgb(0xffffff) };
+    let text_col = p.text();
+    let muted_col = p.muted();
+    let mut tray = h_flex()
+        .when(full_width, |d| d.w_full())
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded_lg()
+        .bg(tray_bg)
+        .border_1()
+        .border_color(p.border());
+    for (i, (label, active, tip)) in options.into_iter().enumerate() {
+        let on_pick = on_pick.clone();
+        let seg = div()
+            .id(SharedString::from(format!("{id_prefix}-seg-{i}")))
+            .cursor_pointer()
+            .when(full_width, |d| d.flex_1().min_w_0())
+            .rounded_md()
+            .px_2p5()
+            .py_1()
+            .text_xs()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(active, |d| {
+                d.bg(active_bg)
+                    .text_color(text_col)
+                    .font_weight(FontWeight::MEDIUM)
+            })
+            .when(!active, |d| {
+                d.text_color(muted_col)
+                    .hover(move |s| s.text_color(text_col))
+            })
+            .on_click(move |_, window, cx| on_pick(i, window, cx))
+            .child(div().truncate().child(label));
+        let seg = if let Some(tip) = tip {
+            seg.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        } else {
+            seg
+        };
+        tray = tray.child(seg);
+    }
+    tray.into_any_element()
+}
+
 fn action_colour(p: &Palette, trigger: Trigger) -> u32 {
     match trigger {
         Trigger::Single => p.trigger_single,
@@ -1059,11 +1171,11 @@ impl OctoPadApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = self.palette(cx);
-        let colour = crate::kinds::kind_colour(&action.kind, p.dark);
         let at = (trigger, index);
         let picking = self.picker_row(trigger) == Some(index);
         let open = !picking && self.open_row == Some(at);
         let id = |part: &str| format!("{part}-{}-{index}", trigger.as_str());
+        let footer_bg = if p.dark { rgb(0x161922) } else { rgb(0xf8f9fc) };
 
         let header = h_flex()
             .items_center()
@@ -1096,73 +1208,77 @@ impl OctoPadApp {
                 )
             });
 
-        h_flex()
-            .gap_2()
-            .p_2()
-            .rounded_md()
+        v_flex()
+            .w_full()
+            .overflow_hidden()
+            .rounded_xl()
             .bg(p.card())
             .border_1()
             .border_color(p.border())
-            .child(
-                div()
-                    .w(px(3.))
-                    .flex_none()
-                    .h_full()
-                    .rounded_full()
-                    .bg(p.color(colour)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_2()
-                    .child(header)
-                    .when(picking, |row| {
-                        row.child(self.kind_picker(trigger, index, action, cx))
-                    })
-                    .when(open, |row| {
-                        row.child(self.action_form(trigger, index, action, window, cx))
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .pt_1()
-                                    // The pad and the order of a list are not
-                                    // something to try from here.
-                                    .when(
-                                        !matches!(action.kind.as_str(), "delay" | "mode_toggle"),
-                                        |row| {
-                                            row.child(
-                                                Button::new(id("try"))
-                                                    .outline()
-                                                    .xsmall()
-                                                    .icon(AssetIcon::Play)
-                                                    .label("Test")
-                                                    .tooltip("Run this action now, without the pad")
-                                                    .disabled(!action.is_ready())
-                                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                                        app.send(Command::TestAction {
-                                                            trigger,
-                                                            index,
-                                                        });
-                                                        cx.notify();
-                                                    })),
-                                            )
-                                        },
-                                    )
-                                    .child(
-                                        Button::new(id("kind"))
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(AssetIcon::ArrowLeftRight)
-                                            .label("Change")
-                                            .tooltip("Switch to another action type")
-                                            .on_click(cx.listener(move |app, _, window, cx| {
-                                                app.pick_kind(trigger, index, window, cx);
-                                            })),
-                                    ),
-                            )
-                    }),
-            )
+            // Zone 1: Header
+            .child(div().px_2p5().py_1p5().child(header))
+            // Zone 2: Body
+            .when(picking, |card| {
+                card.child(
+                    v_flex()
+                        .border_t_1()
+                        .border_color(p.border())
+                        .p_3()
+                        .gap_3()
+                        .child(self.kind_picker(trigger, index, action, cx)),
+                )
+            })
+            .when(open, |card| {
+                card.child(
+                    v_flex()
+                        .border_t_1()
+                        .border_color(p.border())
+                        .p_3()
+                        .gap_3()
+                        .child(self.action_form(trigger, index, action, window, cx)),
+                )
+                // Zone 3: Footer bar
+                .child(
+                    h_flex()
+                        .border_t_1()
+                        .border_color(p.border())
+                        .bg(footer_bg)
+                        .px_3()
+                        .py_2()
+                        .items_center()
+                        .gap_2()
+                        .when(
+                            !matches!(action.kind.as_str(), "delay" | "mode_toggle"),
+                            |row| {
+                                row.child(
+                                    Button::new(id("try"))
+                                        .outline()
+                                        .xsmall()
+                                        .icon(AssetIcon::Play)
+                                        .label("Test")
+                                        .tooltip("Run this action now, without the pad")
+                                        .disabled(!action.is_ready())
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            app.send(Command::TestAction { trigger, index });
+                                            cx.notify();
+                                        })),
+                                )
+                            },
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            Button::new(id("kind"))
+                                .ghost()
+                                .xsmall()
+                                .icon(AssetIcon::ArrowLeftRight)
+                                .label("Change")
+                                .tooltip("Switch to another action type")
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    app.pick_kind(trigger, index, window, cx);
+                                })),
+                        ),
+                )
+            })
     }
 
     /// What an action does, in one line. Clicking it opens or closes its form.
@@ -1443,19 +1559,18 @@ impl OctoPadApp {
         port: Option<String>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let chip =
-            Button::new(id)
-                .small()
-                .label(label)
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.send(Command::SelectUsbPort { name: port.clone() });
-                    cx.notify();
-                }));
-        if active {
-            chip.primary()
-        } else {
-            chip.outline()
-        }
+        let p = self.palette(cx);
+        soft_chip(
+            id,
+            label,
+            active,
+            false,
+            &p,
+            cx.listener(move |app, _, _, cx| {
+                app.send(Command::SelectUsbPort { name: port.clone() });
+                cx.notify();
+            }),
+        )
     }
     // --------------------------------------------------------- presets & ideas
     fn recipe_target(&self) -> u8 {
@@ -2026,60 +2141,55 @@ impl OctoPadApp {
         let cheat_ms = hud.cheat_sheet_duration_ms;
 
         let toggle_osd = {
-            let mut next = hud.clone();
-            next.osd_enabled = !osd_on;
-            let btn = Button::new("hud-toggle-osd")
+            let next = hud.clone();
+            TabBar::new("hud-toggle-osd")
+                .segmented()
                 .small()
-                .label(if osd_on { "On" } else { "Off" })
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.send(Command::SetHudSettings {
-                        settings: next.clone(),
-                    });
+                .selected_index(usize::from(osd_on))
+                .on_click(cx.listener(move |app, index: &usize, _, cx| {
+                    let mut cfg = next.clone();
+                    cfg.osd_enabled = *index == 1;
+                    app.send(Command::SetHudSettings { settings: cfg });
                     cx.notify();
-                }));
-            if osd_on { btn.primary() } else { btn.outline() }
+                }))
+                .children(["Off", "On"])
         };
 
         let toggle_cheat = {
-            let mut next = hud.clone();
-            next.cheat_sheet_on_layer_switch = !cheat_on;
-            let btn = Button::new("hud-toggle-cheat")
+            let next = hud.clone();
+            TabBar::new("hud-toggle-cheat")
+                .segmented()
                 .small()
-                .label(if cheat_on { "On" } else { "Off" })
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.send(Command::SetHudSettings {
-                        settings: next.clone(),
-                    });
+                .selected_index(usize::from(cheat_on))
+                .on_click(cx.listener(move |app, index: &usize, _, cx| {
+                    let mut cfg = next.clone();
+                    cfg.cheat_sheet_on_layer_switch = *index == 1;
+                    app.send(Command::SetHudSettings { settings: cfg });
                     cx.notify();
-                }));
-            if cheat_on {
-                btn.primary()
-            } else {
-                btn.outline()
-            }
+                }))
+                .children(["Off", "On"])
         };
 
         let pos_chips = h_flex()
-            .gap_1()
+            .gap_1p5()
             .flex_wrap()
             .children(HudPosition::ALL.map(|pos| {
                 let active = hud.position == pos;
                 let mut next = hud.clone();
                 next.position = pos;
-                let chip = Button::new(format!("hud-pos-{}", pos.as_str()))
-                    .xsmall()
-                    .label(pos.label())
-                    .on_click(cx.listener(move |app, _, _, cx| {
+                soft_chip(
+                    format!("hud-pos-{}", pos.as_str()),
+                    pos.label(),
+                    active,
+                    false,
+                    &p,
+                    cx.listener(move |app, _, _, cx| {
                         app.send(Command::SetHudSettings {
                             settings: next.clone(),
                         });
                         cx.notify();
-                    }));
-                if active {
-                    chip.primary().into_any_element()
-                } else {
-                    chip.outline().into_any_element()
-                }
+                    }),
+                )
             }));
 
         let duration_stepper =
@@ -2525,29 +2635,28 @@ impl OctoPadApp {
                     .unwrap_or_else(|| "Unknown".into());
                 let input_buttons =
                     h_flex()
-                        .gap_2()
+                        .gap_1p5()
                         .flex_wrap()
                         .children(monitor.inputs.iter().map(|opt| {
                             let mon_id = monitor.id.clone();
                             let code = opt.code;
                             let label = opt.label.clone();
                             let is_current = monitor.current_input == Some(code);
-                            let btn = Button::new(format!("mon-test-{}-{code:02x}", monitor.id))
-                                .small()
-                                .label(format!("Switch to {} (0x{code:02X})", opt.label))
-                                .on_click(cx.listener(move |app, _, _, cx| {
+                            soft_chip(
+                                format!("mon-test-{}-{code:02x}", monitor.id),
+                                format!("Switch to {} (0x{code:02X})", opt.label),
+                                is_current,
+                                false,
+                                &p,
+                                cx.listener(move |app, _, _, cx| {
                                     app.send(Command::TestMonitorInput {
                                         monitor_id: Some(mon_id.clone()),
                                         code,
                                         label: Some(label.clone()),
                                     });
                                     cx.notify();
-                                }));
-                            if is_current {
-                                btn.primary()
-                            } else {
-                                btn.outline()
-                            }
+                                }),
+                            )
                         }));
                 monitors_card = monitors_card.child(
                     v_flex()
@@ -2611,41 +2720,37 @@ impl OctoPadApp {
 
         let chosen_mon = auto.monitor_id.as_deref();
         let monitor_pick = h_flex()
-            .gap_2()
+            .gap_1p5()
             .flex_wrap()
-            .child({
-                let btn = Button::new("auto-mon-any")
-                    .small()
-                    .label("Auto (first)")
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        let mut next = app.snapshot.monitor_auto_switch.clone();
-                        next.monitor_id = None;
-                        app.send(Command::SetMonitorAutoSwitch { config: next });
-                        cx.notify();
-                    }));
-                if chosen_mon.is_none() {
-                    btn.primary()
-                } else {
-                    btn.outline()
-                }
-            })
+            .child(soft_chip(
+                "auto-mon-any",
+                "Auto (first)",
+                chosen_mon.is_none(),
+                false,
+                &p,
+                cx.listener(|app, _, _, cx| {
+                    let mut next = app.snapshot.monitor_auto_switch.clone();
+                    next.monitor_id = None;
+                    app.send(Command::SetMonitorAutoSwitch { config: next });
+                    cx.notify();
+                }),
+            ))
             .children(monitors.iter().map(|monitor| {
                 let mon_id = monitor.id.clone();
                 let selected = chosen_mon == Some(mon_id.as_str());
-                let btn = Button::new(format!("auto-mon-{}", monitor.id))
-                    .small()
-                    .label(monitor.name.clone())
-                    .on_click(cx.listener(move |app, _, _, cx| {
+                soft_chip(
+                    format!("auto-mon-{}", monitor.id),
+                    monitor.name.clone(),
+                    selected,
+                    false,
+                    &p,
+                    cx.listener(move |app, _, _, cx| {
                         let mut next = app.snapshot.monitor_auto_switch.clone();
                         next.monitor_id = Some(mon_id.clone());
                         app.send(Command::SetMonitorAutoSwitch { config: next });
                         cx.notify();
-                    }));
-                if selected {
-                    btn.primary()
-                } else {
-                    btn.outline()
-                }
+                    }),
+                )
             }));
 
         let active_monitor = match chosen_mon {
@@ -2662,25 +2767,24 @@ impl OctoPadApp {
                     .collect()
             });
         let target_pick = h_flex()
-            .gap_2()
+            .gap_1p5()
             .flex_wrap()
             .children(target_options.into_iter().map(|(code, label)| {
                 let selected = auto.target_input == Some(code);
-                let btn = Button::new(format!("auto-in-{code:02x}"))
-                    .small()
-                    .label(format!("{label} (0x{code:02X})"))
-                    .on_click(cx.listener(move |app, _, _, cx| {
+                soft_chip(
+                    format!("auto-in-{code:02x}"),
+                    format!("{label} (0x{code:02X})"),
+                    selected,
+                    false,
+                    &p,
+                    cx.listener(move |app, _, _, cx| {
                         let mut next = app.snapshot.monitor_auto_switch.clone();
                         next.target_input = Some(code);
                         next.target_label = Some(label.clone());
                         app.send(Command::SetMonitorAutoSwitch { config: next });
                         cx.notify();
-                    }));
-                if selected {
-                    btn.primary()
-                } else {
-                    btn.outline()
-                }
+                    }),
+                )
             }));
 
         let auto_card = card(&p)
