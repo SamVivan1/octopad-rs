@@ -44,6 +44,10 @@ impl CorePaths {
         self.data_dir.join("pad_usb_serial")
     }
 
+    pub fn pad_ble_addr_file(&self) -> PathBuf {
+        self.data_dir.join("pad_ble_addr")
+    }
+
     pub fn ha_config_file(&self) -> PathBuf {
         self.data_dir.join("ha_config.json")
     }

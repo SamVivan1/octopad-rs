@@ -66,10 +66,12 @@ pub struct Info {
     pub app: Option<bool>,
     /// `[debounce, click, hold]` in ms.
     pub timing: Option<[u32; 3]>,
-    /// Capabilities the firmware offers (`caps=`, `|` separated).
+    /// Capabilities offered by the firmware (`caps=`, `|` separated).
     pub caps: Vec<String>,
     /// Capabilities switched on for this connection (`capson=`).
     pub caps_on: Vec<String>,
+    /// Whether BLE pairing mode is currently open (`pair=1`).
+    pub pair: Option<bool>,
 }
 
 /// Parse `INFO:name=Pad,mode=DESKTOP,link=BLE,host=2,hosts=2,proto=2,app=1,…`.
@@ -106,6 +108,7 @@ pub fn parse_info(line: &str) -> Option<Info> {
             "version" => info.version = value.trim_start_matches(['v', 'V']).to_string(),
             "caps" => info.caps = split_caps(value),
             "capson" => info.caps_on = split_caps(value),
+            "pair" => info.pair = Some(value == "1"),
             _ => {}
         }
     }
@@ -271,7 +274,7 @@ pub fn is_error_reply(line: &str) -> bool {
     let upper = line.trim().to_ascii_uppercase();
     upper.starts_with("ERR:")
         || [
-            "TIMING", "HOST", "NAME", "MODE", "LINK", "ACT", "ACTCLR", "ACTSAVE",
+            "TIMING", "HOST", "PAIR", "NAME", "MODE", "LINK", "ACT", "ACTCLR", "ACTSAVE",
         ]
         .iter()
         .any(|key| upper.starts_with(&format!("{key}:ERR")))
@@ -306,6 +309,8 @@ pub fn name_command(name: &str) -> Option<String> {
 pub const WHO: &str = "WHO";
 pub const INFO: &str = "INFO";
 pub const PING: &str = "PING";
+pub const PAIR: &str = "PAIR";
+pub const PAIR_CANCEL: &str = "PAIR:CANCEL";
 
 #[cfg(test)]
 mod tests {
@@ -475,6 +480,22 @@ mod caps_tests {
         assert!(info.caps_on.is_empty());
         let old = parse_info("INFO:name=P,mode=DESKTOP,host=1,version=2.9.3").unwrap();
         assert!(old.caps.is_empty());
+    }
+
+    #[test]
+    fn info_reports_pairing_mode_when_present() {
+        let on = parse_info(
+            "INFO:name=P,mode=DESKTOP,host=1,version=2.11.0,caps=padtype,capson=,pair=1",
+        )
+        .unwrap();
+        assert_eq!(on.pair, Some(true));
+        let off = parse_info(
+            "INFO:name=P,mode=DESKTOP,host=1,version=2.11.0,caps=padtype,capson=,pair=0",
+        )
+        .unwrap();
+        assert_eq!(off.pair, Some(false));
+        let old = parse_info("INFO:name=P,mode=DESKTOP,host=1,version=2.10.1").unwrap();
+        assert_eq!(old.pair, None);
     }
 
     #[test]

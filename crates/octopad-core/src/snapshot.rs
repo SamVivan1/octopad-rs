@@ -191,6 +191,9 @@ pub struct DeviceState {
     /// The layer the pad is on, learned from `INFO`, `MODE:` lines and the
     /// prefix of every press. `None` until the pad has said.
     pub pad_mode: Option<ModeId>,
+    /// True while BLE pairing mode is open on the pad (`pair=1` / `PAIR:ON`).
+    #[serde(default)]
+    pub pairing: Option<bool>,
 }
 
 /// The latest physical press that passed link arbitration. `seq` grows by one

@@ -2461,25 +2461,56 @@ impl OctoPadApp {
                                 cx.notify();
                             })),
                     )
-                    .child(self.small_button(
-                        "switch-host",
-                        "Switch the pad to the next host",
-                        cx,
-                        |app, cx| {
-                            if app.snapshot.serial.connected || app.snapshot.ble.connected {
-                                app.message = Some((
-                                    Level::Success,
-                                    "Switching the pad to the next host.".into(),
-                                ));
-                                app.send(Command::SendCommand {
-                                    line: "HOST:NEXT".into(),
-                                });
-                            } else {
-                                app.message =
-                                    Some((Level::Error, "Connect the pad to switch hosts.".into()));
-                            }
-                            cx.notify();
-                        },
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(self.small_button(
+                                "switch-host",
+                                "Switch the pad to the next host",
+                                cx,
+                                |app, cx| {
+                                    if app.snapshot.serial.connected || app.snapshot.ble.connected {
+                                        app.message = Some((
+                                            Level::Success,
+                                            "Switching the pad to the next host.".into(),
+                                        ));
+                                        app.send(Command::SendCommand {
+                                            line: "HOST:NEXT".into(),
+                                        });
+                                    } else {
+                                        app.message = Some((
+                                            Level::Error,
+                                            "Connect the pad to switch hosts.".into(),
+                                        ));
+                                    }
+                                    cx.notify();
+                                },
+                            ))
+                            .child({
+                                let pairing = self.snapshot.device.pairing == Some(true);
+                                let label = if pairing {
+                                    "Cancel pairing mode"
+                                } else {
+                                    "Enter Bluetooth pairing mode"
+                                };
+                                self.small_button("ble-pair-mode", label, cx, move |app, cx| {
+                                    if app.snapshot.serial.connected || app.snapshot.ble.connected {
+                                        let line = if pairing { "PAIR:CANCEL" } else { "PAIR" };
+                                        app.send(Command::SendCommand { line: line.into() });
+                                    } else {
+                                        app.message = Some((
+                                            Level::Error,
+                                            "Connect the pad to manage Bluetooth pairing.".into(),
+                                        ));
+                                    }
+                                    cx.notify();
+                                })
+                            }),
+                    )
+                    .child(muted_text(
+                        &p,
+                        "Or hold B1 + B2 for 3 s on the pad (60 s window). Hold B1 + B8 for 5 s to forget all bonds.",
                     )),
             )
             .child(

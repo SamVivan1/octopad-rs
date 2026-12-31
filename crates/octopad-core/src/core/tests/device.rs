@@ -210,3 +210,37 @@ fn the_keymap_is_copied_to_the_pad_after_connecting() {
     let upload: Vec<&String> = sent.iter().filter(|l| *l != "INFO").collect();
     assert_eq!(upload.last().map(|l| l.as_str()), Some("ACTSAVE"));
 }
+
+#[test]
+fn pairing_mode_lines_update_device_state() {
+    let mut state = state();
+    state.on_line(
+        TransportLink::Wired,
+        "INFO:name=Desk,mode=DESKTOP,host=1,proto=2,version=2.11.0,pair=1".into(),
+    );
+    assert_eq!(state.device.pairing, Some(true));
+
+    let events = state.on_line(TransportLink::Wired, "PAIR:TIMEOUT".into());
+    assert_eq!(state.device.pairing, Some(false));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Toast { message, .. } if message.contains("timed out")))
+    );
+
+    let events = state.on_line(TransportLink::Wired, "PAIR:ON:1".into());
+    assert_eq!(state.device.pairing, Some(true));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Toast { message, .. } if message.contains("60 s")))
+    );
+
+    let events = state.on_line(TransportLink::Wired, "PAIR:OK:1".into());
+    assert_eq!(state.device.pairing, Some(false));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Toast { message, .. } if message.contains("paired")))
+    );
+}

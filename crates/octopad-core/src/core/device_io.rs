@@ -141,6 +141,7 @@ impl AppState {
             self.device.protocol_version = info.proto.or(self.device.protocol_version);
             self.device.app_attached = info.app.or(self.device.app_attached);
             self.device.timing = info.timing.or(self.device.timing);
+            self.device.pairing = info.pair.or(self.device.pairing);
             // Opt in to the pad typing keyboard actions itself (it works on a
             // locked session, where the app's synthetic input is ignored).
             let offered = info.caps.iter().any(|c| c == crate::protocol::CAP_PADTYPE);
@@ -203,6 +204,24 @@ impl AppState {
             ));
             // Each host has its own keymap on the pad.
             events.extend(self.auto_sync(Instant::now()));
+        } else if upper.starts_with("PAIR:ON") {
+            self.device.pairing = Some(true);
+            events.push(Event::toast(
+                Level::Info,
+                "Bluetooth pairing mode active (60 s)",
+            ));
+        } else if upper.starts_with("PAIR:OK") {
+            self.device.pairing = Some(false);
+            events.push(Event::toast(Level::Success, "Bluetooth device paired"));
+        } else if upper.starts_with("PAIR:CANCELLED") {
+            self.device.pairing = Some(false);
+            events.push(Event::toast(Level::Info, "Bluetooth pairing cancelled"));
+        } else if upper.starts_with("PAIR:TIMEOUT") {
+            self.device.pairing = Some(false);
+            events.push(Event::toast(Level::Info, "Bluetooth pairing timed out"));
+        } else if upper.starts_with("PAIR:OFF") {
+            self.device.pairing = Some(false);
+            events.push(Event::toast(Level::Info, "Bluetooth pairing mode is off"));
         } else if let Some(name) = line
             .trim_start()
             .get(..8)
